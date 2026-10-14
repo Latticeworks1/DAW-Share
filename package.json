@@ -1,0 +1,10 @@
+{
+  "name": "puter-daw-share",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/web/*.test.js",
+    "preview": "python3 -m http.server 5175 --bind 127.0.0.1 --directory assets/web"
+  }
+}

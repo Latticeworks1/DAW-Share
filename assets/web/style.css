@@ -1,0 +1,34 @@
+:root { color-scheme: dark; font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:#10141e; color:#e9edf6; }
+* { box-sizing:border-box; }
+body { margin:0; padding:26px; }
+header,.line,.list-heading,.file { display:flex; align-items:center; gap:12px; }
+header,.list-heading { justify-content:space-between; }
+h1 { margin:6px 0 22px; font-size:26px; letter-spacing:-.7px; }
+.eyebrow { font-size:10px; letter-spacing:2px; color:#8b9dce; }
+h2 { font-size:16px; }
+label { font-size:13px; }
+input,button { border:1px solid #34415c; border-radius:8px; padding:10px 13px; font:inherit; }
+input { background:#171e2c; color:#edf1fa; width:100%; margin-top:8px; }
+button { background:#253249; color:#e9edf6; cursor:pointer; white-space:nowrap; font-size:13px; }
+button:hover { border-color:#9fb5e9; }
+button:disabled { opacity:.4; cursor:wait; }
+button.active { background:#b3c6f9; color:#111b30; }
+.line input { margin-top:0; }
+#token-form .line { margin-top:8px; }
+.muted,footer,#count,#account { color:#98a6bf; font-size:12px; }
+.muted { line-height:1.6; }
+.toolbar { margin-bottom:20px; flex-wrap:wrap; }
+.auth-actions { margin-top:16px; flex-wrap:wrap; }
+#disconnect { margin-left:auto; }
+#drop { display:flex; flex-direction:column; gap:10px; text-align:center; border:1px dashed #617396; border-radius:12px; padding:28px 10px; background:#171e2b; cursor:pointer; }
+#drop.over { background:#253854; border-color:#b3c6f9; }
+#drop span { color:#98a6bf; font-size:12px; }
+.recipient { margin:20px 0; }
+.file { padding:14px 0; border-top:1px solid #273248; }
+.file-name { flex:1; min-width:0; overflow-wrap:anywhere; }
+.file-name small { display:block; margin-top:6px; font-size:11px; color:#98a6bf; }
+#status { font-size:13px; line-height:1.5; color:#abc8ff; overflow-wrap:anywhere; }
+#status.error { color:#ffa8a8; }
+footer { padding-top:16px; border-top:1px solid #273248; }
+[hidden] { display:none !important; }
+@media(max-width:640px) { body { padding:18px; } .file { flex-wrap:wrap; } .file-name { flex-basis:100%; } }
