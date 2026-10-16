@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
-project(PuterDawShare VERSION 0.1.0 LANGUAGES C CXX)
+project(DawShare VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(JUCE_SOURCE_DIR "" CACHE PATH "Existing JUCE 8.0.15 checkout (optional)")
+set(LIBDATACHANNEL_SOURCE_DIR "" CACHE PATH "Existing libdatachannel checkout with submodules (optional)")
 if(JUCE_SOURCE_DIR)
     add_subdirectory("${JUCE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/juce")
 else()
@@ -12,34 +13,59 @@ else()
     FetchContent_MakeAvailable(JUCE)
     set(JUCE_SOURCE_DIR "${juce_SOURCE_DIR}")
 endif()
+
+# libdatachannel provides WebRTC data channels, ICE (STUN) and DTLS; OpenSSL is linked statically.
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(NO_MEDIA ON CACHE BOOL "" FORCE)
+set(NO_WEBSOCKET ON CACHE BOOL "" FORCE)
+set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
+set(NO_TESTS ON CACHE BOOL "" FORCE)
+set(OPENSSL_USE_STATIC_LIBS ON)
+if(APPLE AND NOT OPENSSL_ROOT_DIR AND EXISTS /opt/homebrew/opt/openssl@3)
+    set(OPENSSL_ROOT_DIR /opt/homebrew/opt/openssl@3)
+endif()
+find_package(OpenSSL REQUIRED)
+if(LIBDATACHANNEL_SOURCE_DIR)
+    add_subdirectory("${LIBDATACHANNEL_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/libdatachannel")
+else()
+    include(FetchContent)
+    FetchContent_Declare(libdatachannel GIT_REPOSITORY https://github.com/paullouisageneau/libdatachannel.git
+        GIT_TAG bdc5ff28e9d3b863144c94a677ecf5bf043aaf15 GIT_SHALLOW FALSE GIT_SUBMODULES_RECURSE TRUE)
+    FetchContent_MakeAvailable(libdatachannel)
+endif()
+
 set(FORMATS VST3 Standalone)
 if(APPLE)
     list(APPEND FORMATS AU)
 endif()
-juce_add_plugin(PuterDawShare
-    COMPANY_NAME "Local Audio" BUNDLE_ID "audio.local.puter-daw-share"
-    PLUGIN_MANUFACTURER_CODE Loca PLUGIN_CODE Ptds
-    PRODUCT_NAME "Puter DAW Share" FORMATS ${FORMATS}
+juce_add_plugin(DawShare
+    COMPANY_NAME "Local Audio" BUNDLE_ID "audio.local.daw-share"
+    PLUGIN_MANUFACTURER_CODE Loca PLUGIN_CODE Dshr
+    PRODUCT_NAME "DAW Share" FORMATS ${FORMATS}
     IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE EDITOR_WANTS_KEYBOARD_FOCUS TRUE
-    COPY_PLUGIN_AFTER_BUILD FALSE NEEDS_WEB_BROWSER TRUE NEEDS_WEBVIEW2 TRUE
-    VST3_CATEGORIES Fx Tools)
-juce_add_binary_data(ShareWebAssets NAMESPACE ShareAssets SOURCES
-    assets/web/index.html assets/web/app.js assets/web/style.css assets/web/puter-service.js
-    "${JUCE_SOURCE_DIR}/modules/juce_gui_extra/native/javascript/index.js"
-    "${JUCE_SOURCE_DIR}/modules/juce_gui_extra/native/javascript/check_native_interop.js")
-target_sources(PuterDawShare PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/LoopbackAuth.cpp)
-target_compile_definitions(PuterDawShare PUBLIC JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1)
-target_link_libraries(PuterDawShare PRIVATE ShareWebAssets juce::juce_audio_utils
+    COPY_PLUGIN_AFTER_BUILD FALSE)
+target_sources(DawShare PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/Transfer.cpp)
+target_include_directories(DawShare PRIVATE src)
+target_compile_definitions(DawShare PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(DawShare PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+target_sources(DawShare_Standalone PRIVATE src/StandaloneApp.cpp)
+target_compile_definitions(DawShare_Standalone PRIVATE JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1)
 
 include(CTest)
 if(BUILD_TESTING)
-    juce_add_console_app(AuthNavigationTests PRODUCT_NAME "Auth Navigation Tests")
-    target_sources(AuthNavigationTests PRIVATE tests/auth_navigation_test.cpp src/LoopbackAuth.cpp)
-    target_compile_definitions(AuthNavigationTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
-    target_link_libraries(AuthNavigationTests PRIVATE juce::juce_core
-        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
-    add_test(NAME auth_navigation COMMAND AuthNavigationTests)
+    add_executable(TransferTest tests/transfer_test.cpp src/Transfer.cpp)
+    target_include_directories(TransferTest PRIVATE src)
+    target_link_libraries(TransferTest PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto)
+    add_test(NAME transfer COMMAND TransferTest 64)
+
+    juce_add_console_app(ProcessorTest PRODUCT_NAME "Processor Test")
+    target_sources(ProcessorTest PRIVATE tests/processor_test.cpp src/PluginProcessor.cpp src/PluginEditor.cpp src/Transfer.cpp)
+    target_include_directories(ProcessorTest PRIVATE src)
+    target_compile_definitions(ProcessorTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
+    target_link_libraries(ProcessorTest PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto
+        juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags)
+    add_test(NAME processor COMMAND ProcessorTest)
 endif()

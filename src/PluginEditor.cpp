@@ -1,325 +1,151 @@
 #include "PluginEditor.h"
-#include "BinaryData.h"
 
 namespace
 {
-constexpr juce::int64 maxFileBytes = 64 * 1024 * 1024;
-juce::var failure(const juce::String& message)
-{
-    auto* result = new juce::DynamicObject();
-    result->setProperty("error", message);
-    return result;
-}
+const juce::Colour background(0xff0d1117), panel(0xff161b22), text(0xffe6edf3), accent(0xff58a6ff), danger(0xfff85149);
 
-std::optional<juce::WebBrowserComponent::Resource> resource(const juce::String& path)
+juce::String sizeText(uint64_t bytes)
 {
-    const char* data = nullptr;
-    int size = 0;
-    juce::String mime;
-    if (path == "/" || path == "/index.html") { data = ShareAssets::index_html; size = ShareAssets::index_htmlSize; mime = "text/html"; }
-    else if (path == "/app.js") { data = ShareAssets::app_js; size = ShareAssets::app_jsSize; mime = "text/javascript"; }
-    else if (path == "/puter-service.js") { data = ShareAssets::puterservice_js; size = ShareAssets::puterservice_jsSize; mime = "text/javascript"; }
-    else if (path == "/style.css") { data = ShareAssets::style_css; size = ShareAssets::style_cssSize; mime = "text/css"; }
-    else if (path == "/juce/index.js") { data = ShareAssets::index_js; size = ShareAssets::index_jsSize; mime = "text/javascript"; }
-    else if (path == "/juce/check_native_interop.js") { data = ShareAssets::check_native_interop_js; size = ShareAssets::check_native_interop_jsSize; mime = "text/javascript"; }
-    if (data == nullptr) return std::nullopt;
-    std::vector<std::byte> bytes(static_cast<size_t>(size));
-    std::memcpy(bytes.data(), data, static_cast<size_t>(size));
-    return juce::WebBrowserComponent::Resource {std::move(bytes), mime};
+    return bytes >= (1ull << 30) ? juce::String((double) bytes / (1 << 30), 2) + " GiB"
+                                 : juce::String((double) bytes / (1 << 20), 1) + " MiB";
 }
 }
 
-juce::WebBrowserComponent::Options ShareEditor::browserOptions()
+ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), share(owner)
 {
-    using Browser = juce::WebBrowserComponent;
-    return Browser::Options()
-        .withBackend(Browser::Options::Backend::defaultBackend)
-#if JUCE_WINDOWS
-        .withBackend(Browser::Options::Backend::webview2)
-#endif
-        .withNativeIntegrationEnabled()
-        .withKeepPageLoadedWhenBrowserIsHidden()
-        .withResourceProvider(resource)
-        .withNativeFunction("signIn", [this](const juce::Array<juce::var>& args, Browser::NativeFunctionCompletion complete)
-        {
-            if (args.size() == 1 && args[0].toString() == "embedded") beginAuth(std::move(complete));
-            else beginBrowserAuth(std::move(complete));
-        })
-        .withNativeFunction("cancelSignIn", [this](const juce::Array<juce::var>&, Browser::NativeFunctionCompletion complete)
-        {
-            returnToFiles("Sign-in cancelled. You can try again.");
-            complete(true);
-        })
-        .withNativeFunction("stageFile", [this](const juce::Array<juce::var>& args, Browser::NativeFunctionCompletion complete)
-        {
-            if (args.size() != 2 || !args[0].isString() || !args[1].isString())
-            {
-                complete(failure("Expected a file name and base64 bytes"));
-                return;
-            }
-            auto name = args[0].toString();
-            auto encoded = args[1].toString();
-            if (name.isEmpty() || name == "." || name == ".." || name.containsAnyOf("/\\:")
-                || name.length() > 180 || encoded.length() > ((maxFileBytes + 2) / 3) * 4)
-            {
-                complete(failure("Invalid file name or file exceeds 64 MiB"));
-                return;
-            }
-            auto directory = cache.getChildFile(juce::Uuid().toString());
-            auto safe = juce::Component::SafePointer<ShareEditor>(this);
-            workers.addJob([directory, name, encoded, safe, complete]()
-            {
-                juce::MemoryOutputStream decoded;
-                if (!juce::Base64::convertFromBase64(decoded, encoded)
-                    || decoded.getDataSize() > static_cast<size_t>(maxFileBytes))
-                {
-                    complete(failure("Invalid or oversized file data"));
-                    return;
-                }
-                auto file = directory.getChildFile(name);
-                if (directory.createDirectory().failed() || !file.replaceWithData(decoded.getData(), decoded.getDataSize()))
-                {
-                    complete(failure("Could not write local cache"));
-                    return;
-                }
-                juce::MessageManager::callAsync([safe, file, complete]()
-                {
-                    if (safe == nullptr) { complete(failure("Editor closed")); return; }
-                    safe->drag.staged = file;
-                    safe->drag.setButtonText("Drag into DAW: " + file.getFileName());
-                    safe->drag.setEnabled(true);
-                    complete(file.getFileName());
-                });
-            });
-        });
-}
-
-ShareEditor::ShareEditor(ShareProcessor& owner)
-    : AudioProcessorEditor(owner),
-      cache(juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-          .getChildFile("PuterDawShare/Cache").getChildFile(juce::Uuid().toString())),
-      browser(browserOptions())
-{
-    addAndMakeVisible(choose);
-    addAndMakeVisible(drag);
-    addAndMakeVisible(browser);
-    addAndMakeVisible(openPuter);
-    for (auto* control : {&back, &forward, &reload, &closePuter, &browserSignIn}) addChildComponent(control);
-    addChildComponent(remoteStatus);
-    remoteStatus.setColour(juce::Label::textColourId, juce::Colour(0xffabc8ff));
-    openPuter.onClick = [this]() { showPuter("https://puter.com/"); };
-    back.onClick = [this]() { if (puterBrowser) puterBrowser->goBack(); };
-    forward.onClick = [this]() { if (puterBrowser) puterBrowser->goForward(); };
-    reload.onClick = [this]() { if (puterBrowser) puterBrowser->refresh(); };
-    closePuter.onClick = [this]() { returnToFiles("Sign-in cancelled. You can try again."); };
-    browserSignIn.onClick = [this]() { switchAuthToBrowser(); };
-    drag.setEnabled(false);
-    choose.onClick = [this]()
+    for (auto* control : {&hostButton, &joinButton, &resetButton, &copyButton, &pasteButton, &sendButton})
     {
-        chooser = std::make_unique<juce::FileChooser>("Upload files to Puter", juce::File(), "*", true);
-        auto safe = juce::Component::SafePointer<ShareEditor>(this);
-        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
-            | juce::FileBrowserComponent::canSelectMultipleItems, [safe](const juce::FileChooser& selection)
-        {
-            if (safe == nullptr) return;
-            juce::StringArray paths;
-            for (const auto& file : selection.getResults()) paths.add(file.getFullPathName());
-            safe->importFiles(paths);
-        });
+        addAndMakeVisible(*control);
+        control->setColour(juce::TextButton::buttonColourId, panel);
+        control->setColour(juce::TextButton::textColourOffId, text);
+    }
+    for (auto* label : {&step, &status, &received})
+    {
+        addAndMakeVisible(*label);
+        label->setColour(juce::Label::textColourId, text);
+        label->setMinimumHorizontalScale(1.0f);
+    }
+    addAndMakeVisible(ownCode);
+    addAndMakeVisible(bar);
+    addChildComponent(drag);
+    ownCode.setMultiLine(true, true);
+    ownCode.setReadOnly(true);
+    ownCode.setColour(juce::TextEditor::backgroundColourId, panel);
+    ownCode.setColour(juce::TextEditor::textColourId, text);
+    ownCode.setColour(juce::TextEditor::outlineColourId, panel);
+    bar.setColour(juce::ProgressBar::foregroundColourId, accent);
+    drag.setColour(juce::TextButton::buttonColourId, text);
+    drag.setColour(juce::TextButton::textColourOffId, background);
+
+    hostButton.onClick = [this] { mode = Mode::host; share.startHost(); };
+    joinButton.onClick = [this] { mode = Mode::join; share.endSession(); lastError.clear(); };
+    resetButton.onClick = [this] { mode = Mode::none; share.endSession(); lastError.clear(); lastReceived.clear(); drag.staged = juce::File(); drag.setVisible(false); resized(); };
+    copyButton.onClick = [this] { juce::SystemClipboard::copyTextToClipboard(ownCode.getText()); };
+    pasteButton.onClick = [this]
+    {
+        const auto pasted = juce::SystemClipboard::getTextFromClipboard().trim();
+        lastError.clear();
+        if (mode == Mode::join) share.startJoin(pasted);
+        else if (mode == Mode::host) share.applyReply(pasted);
     };
+    sendButton.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser>("Send a file", juce::File(), "*", true);
+        auto safe = juce::Component::SafePointer<ShareEditor>(this);
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+            [safe](const juce::FileChooser& selection)
+            {
+                if (safe != nullptr && selection.getResult().existsAsFile()) safe->share.sendFile(selection.getResult());
+            });
+    };
+    drag.setWantsKeyboardFocus(true);
     setResizable(true, true);
-    setResizeLimits(640, 480, 1400, 1100);
-    setSize(880, 680);
-    browser.goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
+    setResizeLimits(560, 420, 1200, 900);
+    setSize(640, 480);
+    startTimerHz(10);
+    refresh();
 }
 
-ShareEditor::~ShareEditor()
-{
-    stopTimer();
-    loopbackAuth.reset();
-    if (authCompletion) authCompletion(failure("Editor closed during sign-in."));
-    puterBrowser.reset();
-    workers.removeAllJobs(true, -1);
-    // Keep staged files: DAWs may reference rather than copy the source after a drop.
-}
+ShareEditor::~ShareEditor() { stopTimer(); }
 
-void ShareEditor::paint(juce::Graphics& g) { g.fillAll(juce::Colour(0xff10141e)); }
+void ShareEditor::paint(juce::Graphics& g) { g.fillAll(background); }
+
 void ShareEditor::resized()
 {
-    auto area = getLocalBounds().reduced(10);
-    auto top = area.removeFromTop(34);
-    openPuter.setBounds(top.removeFromRight(115));
-    top.removeFromRight(8);
-    choose.setBounds(top);
+    auto area = getLocalBounds().reduced(12);
+    auto row = area.removeFromTop(32);
+    hostButton.setBounds(row.removeFromLeft(190));
+    row.removeFromLeft(8);
+    joinButton.setBounds(row.removeFromLeft(190));
+    resetButton.setBounds(row.removeFromRight(80));
     area.removeFromTop(8);
-    drag.setBounds(area.removeFromBottom(38));
-    area.removeFromBottom(8);
-    browser.setBounds(area);
-    if (puterBrowser)
+    step.setBounds(area.removeFromTop(44));
+    auto codeRow = area.removeFromTop(112);
+    auto buttons = codeRow.removeFromRight(130);
+    ownCode.setBounds(codeRow);
+    copyButton.setBounds(buttons.removeFromTop(32).withTrimmedLeft(8));
+    pasteButton.setBounds(buttons.removeFromTop(40).withTrimmedLeft(8).withTrimmedTop(8));
+    area.removeFromTop(8);
+    status.setBounds(area.removeFromTop(26));
+    auto sendRow = area.removeFromTop(32);
+    sendButton.setBounds(sendRow.removeFromLeft(150));
+    area.removeFromTop(8);
+    bar.setBounds(area.removeFromTop(22));
+    area.removeFromTop(8);
+    received.setBounds(area.removeFromTop(26));
+    if (drag.isVisible()) drag.setBounds(area.removeFromTop(44).reduced(0, 4));
+}
+
+void ShareEditor::refresh()
+{
+    const auto s = share.snapshot();
+    if (s.error.isNotEmpty()) lastError = s.error;
+
+    juce::String instruction;
+    if (s.open) instruction = "Connected. Send a file, or drop one here. Files you receive are saved in " + ShareProcessor::receiveFolder().getFullPathName() + ".";
+    else if (mode == Mode::none) instruction = "Host creates a code, the other person joins with it, and the reply code they get is sent back to the host.";
+    else if (mode == Mode::host) instruction = s.code.isEmpty() ? "Creating your code." : "Send this code to the other person. When they send a reply code back, copy it and press Paste reply code.";
+    else instruction = s.code.isEmpty() ? "Copy the code the host sent you, then press Paste code and connect." : "Send this reply code back to the host. The connection opens when they paste it.";
+    step.setText(instruction, juce::dontSendNotification);
+
+    ownCode.setText(s.code, false);
+    copyButton.setEnabled(s.code.isNotEmpty());
+    pasteButton.setButtonText(mode == Mode::join ? "Paste code and connect" : "Paste reply code");
+    pasteButton.setEnabled(!s.open && (mode == Mode::join || (mode == Mode::host && s.code.isNotEmpty())));
+    hostButton.setEnabled(!s.open);
+    joinButton.setEnabled(!s.open);
+    sendButton.setEnabled(s.open);
+
+    if (lastError.isNotEmpty())
     {
-        auto nav = area.removeFromTop(34);
-        back.setBounds(nav.removeFromLeft(65));
-        forward.setBounds(nav.removeFromLeft(75));
-        reload.setBounds(nav.removeFromLeft(65));
-        browserSignIn.setBounds(nav.removeFromLeft(150));
-        closePuter.setBounds(nav.removeFromRight(260));
-        area.removeFromTop(6);
-        remoteStatus.setBounds(area.removeFromBottom(48));
-        puterBrowser->setBounds(area);
+        status.setText(lastError, juce::dontSendNotification);
+        status.setColour(juce::Label::textColourId, danger);
     }
-}
-
-void ShareEditor::showPuter(const juce::String& url)
-{
-    if (!puterBrowser)
-    {
-        puterBrowser = std::make_unique<PuterBrowser>();
-        puterBrowser->onNavigation = [this](const juce::String& host)
-        {
-            remoteStatus.setText("Secure Puter page: " + host, juce::dontSendNotification);
-        };
-        puterBrowser->onError = [this](const juce::String& message)
-        {
-            remoteStatus.setText(message, juce::dontSendNotification);
-        };
-        puterBrowser->onReturn = [this](const AuthNavigation::Return& result)
-        {
-            // Never destroy a WebView from within its navigation delegate.
-            auto safe = juce::Component::SafePointer<ShareEditor>(this);
-            juce::MessageManager::callAsync([safe, result]() { if (safe != nullptr) safe->finishAuth(result); });
-        };
-        puterBrowser->onClose = [this]()
-        {
-            auto safe = juce::Component::SafePointer<ShareEditor>(this);
-            juce::MessageManager::callAsync([safe]() { if (safe != nullptr) safe->returnToFiles("Sign-in cancelled."); });
-        };
-        puterBrowser->onProviderRequest = [this]()
-        {
-            const auto callback = activeAuthCallback;
-            auto safe = juce::Component::SafePointer<ShareEditor>(this);
-            juce::MessageManager::callAsync([safe, callback]()
-            {
-                if (safe != nullptr && safe->activeAuthCallback == callback) safe->switchAuthToBrowser();
-            });
-        };
-        addAndMakeVisible(*puterBrowser);
-    }
-    for (auto* control : {&back, &forward, &reload, &closePuter}) control->setVisible(true);
-    remoteStatus.setVisible(true);
-    browserSignIn.setVisible(static_cast<bool>(authCompletion));
-    browser.setVisible(false);
-    choose.setEnabled(false);
-    openPuter.setEnabled(false);
-    drag.setVisible(false);
-    resized();
-    puterBrowser->goToURL(url);
-}
-
-void ShareEditor::beginAuth(juce::WebBrowserComponent::NativeFunctionCompletion complete)
-{
-    if (authCompletion) { complete(failure("Sign-in is already in progress.")); return; }
-    authCompletion = std::move(complete);
-    const auto callback = AuthNavigation::callbackFor(juce::Uuid().toString());
-    activeAuthCallback = callback;
-    // Create the pane before loading; the callback is installed before navigation can complete.
-    showPuter("about:blank");
-    puterBrowser->expectedCallback = callback;
-    startTimer(3 * 60 * 1000);
-    puterBrowser->goToURL(AuthNavigation::loginUrl(callback));
-}
-
-void ShareEditor::finishAuth(const AuthNavigation::Return& result)
-{
-    if (!authCompletion || result.callback != activeAuthCallback) return;
-    auto complete = std::move(authCompletion);
-    authCompletion = {};
-    returnToFiles({});
-    if (result.error.isNotEmpty() || result.token.isEmpty())
-        complete(failure(result.error.isNotEmpty() ? result.error : "Puter did not return a token."));
     else
-        complete(result.token); // Delivered only to the bundled, non-navigable sharing UI.
-}
-
-void ShareEditor::beginBrowserAuth(juce::WebBrowserComponent::NativeFunctionCompletion complete)
-{
-    if (authCompletion) { complete(failure("Sign-in is already in progress.")); return; }
-    auto safe = juce::Component::SafePointer<ShareEditor>(this);
-    loopbackAuth = std::make_unique<LoopbackAuth>([safe](const AuthNavigation::Return& result)
     {
-        juce::MessageManager::callAsync([safe, result]() { if (safe != nullptr) safe->finishAuth(result); });
-    });
-    if (!loopbackAuth->start())
-    {
-        loopbackAuth.reset();
-        complete(failure("Could not start the local sign-in return. Try again or use an API token."));
-        return;
+        status.setText(s.open && s.status.isEmpty() ? "Connected directly" : s.status, juce::dontSendNotification);
+        status.setColour(juce::Label::textColourId, text);
     }
-    authCompletion = std::move(complete);
-    activeAuthCallback = loopbackAuth->getCallbackUrl();
-    openPuter.setEnabled(false);
-    startTimer(3 * 60 * 1000);
-    if (!juce::URL(loopbackAuth->getLoginUrl()).launchInDefaultBrowser())
-        returnToFiles("Could not open your browser. Try again or use an API token.");
+
+    progress = s.total > 0 ? (double) s.done / (double) s.total : 0.0;
+    received.setText(s.total > 0 && s.done < s.total
+        ? juce::String(s.sending ? "Sending " : "Receiving ") + s.name + "  " + sizeText(s.done) + " of " + sizeText(s.total)
+        : juce::String(), juce::dontSendNotification);
+
+    if (s.receivedPath.isNotEmpty() && s.receivedPath != lastReceived)
+    {
+        lastReceived = s.receivedPath;
+        drag.staged = juce::File(lastReceived);
+        drag.setButtonText("DRAG TO TRACK: " + drag.staged.getFileName());
+        drag.setVisible(true);
+        resized();
+    }
 }
 
-void ShareEditor::switchAuthToBrowser()
-{
-    if (!authCompletion || loopbackAuth) return;
-    auto complete = std::move(authCompletion);
-    authCompletion = {};
-    returnToFiles({});
-    browser.emitEventIfBrowserIsVisible("browserSignInStarted", true);
-    beginBrowserAuth(std::move(complete));
-}
+void ShareEditor::timerCallback() { refresh(); }
 
-void ShareEditor::returnToFiles(const juce::String& reason)
+void ShareEditor::filesDropped(const juce::StringArray& paths, int, int)
 {
-    stopTimer();
-    activeAuthCallback.clear();
-    loopbackAuth.reset();
-    // Resolve cancellation even when the user closes the remote pane before redirecting.
-    auto complete = std::move(authCompletion);
-    authCompletion = {};
-    puterBrowser.reset(); // Clears its navigation history, including any intercepted callback URL.
-    for (auto* control : {&back, &forward, &reload, &closePuter, &browserSignIn}) control->setVisible(false);
-    remoteStatus.setVisible(false);
-    browser.setVisible(true);
-    choose.setEnabled(true);
-    openPuter.setEnabled(true);
-    drag.setVisible(true);
-    resized();
-    if (complete) complete(failure(reason.isNotEmpty() ? reason : "Sign-in cancelled."));
-}
-
-void ShareEditor::timerCallback()
-{
-    returnToFiles("Puter sign-in timed out. Please try again.");
-}
-
-void ShareEditor::filesDropped(const juce::StringArray& paths, int, int) { importFiles(paths); }
-
-void ShareEditor::importFiles(const juce::StringArray& paths)
-{
-    // Each file is read on the worker; emit only while the editor is still alive.
-    auto safe = juce::Component::SafePointer<ShareEditor>(this);
-    for (const auto& path : paths)
-        workers.addJob([safe, path]()
-        {
-            auto file = juce::File(path);
-            juce::MemoryBlock bytes;
-            auto* object = new juce::DynamicObject();
-            juce::var payload(object);
-            if (!file.existsAsFile() || file.getSize() > maxFileBytes || !file.loadFileAsData(bytes)
-                || bytes.getSize() > static_cast<size_t>(maxFileBytes))
-                object->setProperty("error", "Cannot import " + file.getFileName() + " (files only, max 64 MiB)");
-            else
-            {
-                object->setProperty("name", file.getFileName());
-                object->setProperty("base64", juce::Base64::toBase64(bytes.getData(), bytes.getSize()));
-            }
-            juce::MessageManager::callAsync([safe, payload]()
-            {
-                if (safe != nullptr) safe->browser.emitEventIfBrowserIsVisible("nativeFiles", payload);
-            });
-        });
+    if (!share.snapshot().open) return;
+    for (const auto& path : paths) if (juce::File(path).existsAsFile()) share.sendFile(juce::File(path));
 }

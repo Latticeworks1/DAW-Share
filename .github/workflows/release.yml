@@ -1,0 +1,93 @@
+name: Release build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach the builds to (e.g. v0.2.0); leave empty for a build-only dry run"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-14, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: brew install ninja openssl@3
+      - name: Build, test and package
+        run: scripts/package_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DAW-Share-${{ matrix.runner }}
+          path: dist/DAW-Share-macos-*.zip
+      - name: Upload to release
+        if: github.event.inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${GITHUB_REF#refs/tags/}"; fi
+          gh release upload "$TAG" dist/DAW-Share-macos-*.zip --clobber --repo "${{ github.repository }}"
+
+  windows:
+    runs-on: windows-latest
+    env:
+      VCPKG_DEFAULT_TRIPLET: x64-windows-static
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install static OpenSSL
+        shell: pwsh
+        run: vcpkg install openssl:x64-windows-static
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows-static
+          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+      - name: Build
+        run: cmake --build build --config Release -j 4
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Verify no Visual C++ Redistributable is needed
+        shell: bash
+        run: |
+          DLL="build/DawShare_artefacts/Release/VST3/DAW Share.vst3/Contents/x86_64-win/DAW Share.vst3"
+          if grep -aqiE 'vcruntime140|msvcp140' "$DLL"; then
+            echo "VST3 imports the dynamic MSVC runtime" >&2
+            exit 1
+          fi
+      - name: Package
+        shell: bash
+        run: |
+          VERSION=$(grep -m1 'project(DawShare VERSION' CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')
+          DIST="dist/DAW-Share-${VERSION}-windows"
+          mkdir -p "$DIST"
+          cp -R "build/DawShare_artefacts/Release/VST3/DAW Share.vst3" "$DIST/"
+          cp "build/DawShare_artefacts/Release/Standalone/DAW Share.exe" "$DIST/"
+          cp README.md "$DIST/"
+          cd dist
+          7z a "DAW-Share-windows.zip" "DAW-Share-${VERSION}-windows"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DAW-Share-windows
+          path: dist/DAW-Share-windows.zip
+      - name: Upload to release
+        if: github.event.inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${GITHUB_REF#refs/tags/}"; fi
+          gh release upload "$TAG" dist/DAW-Share-windows.zip --clobber --repo "${{ github.repository }}"

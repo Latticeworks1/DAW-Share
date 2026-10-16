@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Builds a Release build of DAW Share for this Mac's architecture, runs the tests,
+# seals the bundles ad hoc and zips VST3, AU and the standalone app.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+VERSION=$(grep -m1 'project(DawShare VERSION' CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')
+ARCH=$(uname -m)
+BUILD_DIR="build-release"
+DIST_DIR="dist"
+
+cmake -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+cmake --build "$BUILD_DIR" -j "$(sysctl -n hw.ncpu)"
+ctest --test-dir "$BUILD_DIR" --output-on-failure
+
+ARTEFACTS="$BUILD_DIR/DawShare_artefacts/Release"
+for bundle in "$ARTEFACTS/VST3/DAW Share.vst3" "$ARTEFACTS/AU/DAW Share.component" "$ARTEFACTS/Standalone/DAW Share.app"; do
+    codesign --force --deep --sign - --timestamp=none "$bundle"
+    codesign --verify --deep --strict "$bundle"
+done
+
+# Static linking is the point: no Homebrew library may be referenced.
+if otool -L "$ARTEFACTS/VST3/DAW Share.vst3/Contents/MacOS/DAW Share" | grep -q '/opt/homebrew\|/usr/local'; then
+    echo "binary links a non-system dynamic library" >&2
+    exit 1
+fi
+
+rm -rf "$DIST_DIR"
+STAGE="$DIST_DIR/DAW-Share-${VERSION}"
+mkdir -p "$STAGE"
+cp -R "$ARTEFACTS/VST3/DAW Share.vst3" "$ARTEFACTS/AU/DAW Share.component" "$ARTEFACTS/Standalone/DAW Share.app" "$STAGE/"
+cp README.md "$STAGE/"
+(cd "$DIST_DIR" && ditto -c -k --keepParent "DAW-Share-${VERSION}" "DAW-Share-macos-${ARCH}.zip")
+echo "Packaged: $DIST_DIR/DAW-Share-macos-${ARCH}.zip (ad-hoc signed, not notarized)"

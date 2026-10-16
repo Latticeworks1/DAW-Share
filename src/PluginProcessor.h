@@ -1,11 +1,21 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "Transfer.h"
 
+// The processor owns the connection so a transfer continues while the host closes and reopens the editor.
 class ShareProcessor final : public juce::AudioProcessor
 {
 public:
+    struct SessionState
+    {
+        juce::String status, code, error, name, receivedPath;
+        bool open = false, sending = false;
+        uint64_t done = 0, total = 0;
+    };
+
     ShareProcessor();
-    const juce::String getName() const override { return "Puter DAW Share"; }
+    ~ShareProcessor() override;
+    const juce::String getName() const override { return "DAW Share"; }
     void prepareToPlay(double, int) override {}
     void releaseResources() override {}
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -22,6 +32,20 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override {}
+
+    // Message thread only.
+    void startHost();
+    void startJoin(const juce::String& offerCode);
+    void applyReply(const juce::String& answerCode);
+    void sendFile(const juce::File&);
+    void endSession();
+    SessionState snapshot() const;
+    static juce::File receiveFolder();
+
 private:
+    std::unique_ptr<Transfer> makeTransfer();
+    mutable std::mutex lock;
+    SessionState state;
+    std::unique_ptr<Transfer> transfer;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareProcessor)
 };
