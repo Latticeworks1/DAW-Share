@@ -1,23 +1,22 @@
 # DAW Share
 
-Direct file transfer between two people from inside a DAW. Builds VST3 and Standalone with JUCE 8; macOS also builds AU. Files travel peer to peer over a WebRTC data channel (libdatachannel, STUN only). There is no account, no cloud storage and no relay, so the only size limit is free disk space.
+Send files to a friend from inside your DAW.
+
+## Download
+
+Click the button for your computer, open the file, and click through the installer.
 
 <p align="center">
-  <a href="https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-windows-setup.exe"><img src="https://img.shields.io/badge/Windows%20installer-0078D6?style=for-the-badge" alt="Windows installer"></a>
-  <a href="https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-windows.zip"><img src="https://img.shields.io/badge/Windows%20zip-0078D6?style=for-the-badge" alt="Windows zip"></a>
-  <a href="https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-macOS-arm64.pkg"><img src="https://img.shields.io/badge/macOS%20installer%20(Apple%20silicon)-555555?style=for-the-badge" alt="macOS installer (Apple silicon)"></a>
-  <a href="https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-macOS-x86_64.pkg"><img src="https://img.shields.io/badge/macOS%20installer%20(Intel)-555555?style=for-the-badge" alt="macOS installer (Intel)"></a>
+  <a href="https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-windows-setup.exe"><img src="https://img.shields.io/badge/DOWNLOAD%20FOR%20WINDOWS-0078D6?style=for-the-badge" height="56" alt="DOWNLOAD FOR WINDOWS"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-macOS-arm64.pkg"><img src="https://img.shields.io/badge/DOWNLOAD%20FOR%20MAC%20(M1%20or%20newer)-222222?style=for-the-badge" height="48" alt="DOWNLOAD FOR MAC (M1 or newer)"></a>
+  <a href="https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-macOS-x86_64.pkg"><img src="https://img.shields.io/badge/DOWNLOAD%20FOR%20OLDER%20INTEL%20MAC-6e7781?style=for-the-badge" height="48" alt="DOWNLOAD FOR OLDER INTEL MAC"></a>
 </p>
 
-## Install
+Then restart your DAW (or rescan plugins) and load **DAW Share**. On Windows you can also open it from the Start menu without a DAW.
 
-On Windows, run `DAW-Share-windows-setup.exe`. It installs the VST3 to `C:\Program Files\Common Files\VST3` and the standalone app with a Start menu entry. On macOS, the pkg installs the VST3, AU and standalone app. Then rescan plugins in the DAW. Zips are provided for manual installation. Nothing is signed with a developer certificate: Windows SmartScreen needs More info, then Run anyway, and macOS needs Open Anyway under Privacy and Security. Both people need version 0.4.0 to use short codes.
-
-For a manually unzipped macOS build, clear the quarantine flag:
-
-```sh
-xattr -cr "DAW Share.app" "DAW Share.vst3" "DAW Share.component"
-```
+**If your computer warns you** (the installers are not signed): on Windows click *More info*, then *Run anyway*. On a Mac, open *System Settings*, *Privacy & Security*, and click *Open Anyway*.
 
 ## Use
 
@@ -34,6 +33,20 @@ The live audio is 16-bit stereo, about 1.5 Mbit/s, on a channel that does not re
 A small indicator shows whether the other side offered an IPv6 address and which family the link uses. A code works once and expires after ten minutes. The code server in `server/` only swaps the two connection descriptions, which include both public IP addresses, and keeps them in memory; files never pass through it. The connection is encrypted by DTLS, each file is verified with SHA-256, data beyond the announced size is rejected, and file names from the wire are reduced to a plain name. If the server cannot be reached, the host window shows the long code instead; the joining side needs the server unless the build has it disabled. Build with `-DDAW_SHARE_SERVER=` to use only those.
 
 If a direct path cannot be found (for example both peers sit behind symmetric NAT) the window reports that the peer is unreachable. No relay is configured. IPv6 is used when both machines have it, and the status line shows which family the connection took.
+
+## About
+
+Direct file transfer between two people from inside a DAW. Builds VST3 and Standalone with JUCE 8; macOS also builds AU. Files travel peer to peer over a WebRTC data channel (libdatachannel, STUN only). There is no account, no cloud storage and no relay, so the only size limit is free disk space.
+
+## Manual install
+
+Zips for copying by hand: [Windows](https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-windows.zip), [Mac, M1 or newer](https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-macOS-arm64.zip), [Intel Mac](https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-macOS-x86_64.zip). Older versions are on the [releases page](https://github.com/Latticeworks1/DAW-Share/releases). Both people need version 0.4.0 or later to use short codes.
+
+For a manually unzipped macOS build, clear the quarantine flag:
+
+```sh
+xattr -cr "DAW Share.app" "DAW Share.vst3" "DAW Share.component"
+```
 
 ## Build
 

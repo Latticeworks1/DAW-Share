@@ -18,17 +18,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-14, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
+        arch: [arm64, x86_64]
+    # Both architectures are built on Apple silicon; the Intel tests run under Rosetta. OpenSSL comes from vcpkg
+    # because Homebrew no longer provides Intel packages.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
-        run: brew install ninja openssl@3
+        run: brew install ninja
+      - name: Install static OpenSSL
+        run: |
+          TRIPLET=${{ matrix.arch == 'arm64' && 'arm64-osx' || 'x64-osx' }}
+          "$VCPKG_INSTALLATION_ROOT/vcpkg" install "openssl:$TRIPLET"
+          echo "OPENSSL_ROOT_DIR=$VCPKG_INSTALLATION_ROOT/installed/$TRIPLET" >> "$GITHUB_ENV"
       - name: Build, test and package
+        env:
+          ARCH: ${{ matrix.arch }}
         run: scripts/package_macos.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: DAW-Share-${{ matrix.runner }}
+          name: DAW-Share-macos-${{ matrix.arch }}
           path: |
             dist/DAW-Share-macOS-*.zip
             dist/DAW-Share-macOS-*.pkg
