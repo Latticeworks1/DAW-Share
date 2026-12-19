@@ -53,6 +53,10 @@ private:
     juce::TextEditor ownCode;
     juce::TextButton copyButton {"Copy code"}, pasteButton {"Paste reply code"};
     juce::TextButton sendButton {"Send file..."};
+    juce::Label roomCode, ipBadge;
+    juce::TextEditor roomEntry;
+    juce::TextButton connectButton {"Connect"};
+    const bool shortCodes = Rendezvous::server().isNotEmpty();
     double progress = 0.0;
     juce::ProgressBar bar {progress};
     DragHandle drag;

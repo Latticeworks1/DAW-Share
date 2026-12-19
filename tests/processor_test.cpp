@@ -59,6 +59,8 @@ int main()
         juce::FileOutputStream out(file);
         CHECK(juce::PNGImageFormat().writeImageToStream(image, out));
     }
+    CHECK(host.snapshot().peerKnown && guest.snapshot().peerKnown);
+    CHECK(host.snapshot().route.startsWith("Connected directly"));
     guest.respondToOffer(true);
     CHECK(waitFor([&] { return guest.snapshot().receivedPath.isNotEmpty(); }, 60));
     const juce::File received(guest.snapshot().receivedPath);
@@ -71,6 +73,33 @@ int main()
     // Audio-thread safety: the host calls reset() on transport start and must not drop the connection.
     host.reset();
     CHECK(host.snapshot().open);
+
+    // Short codes, when DAW_SHARE_SERVER points at a running code server.
+    if (Rendezvous::server().isNotEmpty())
+    {
+        ShareProcessor caller, friendSide;
+        caller.hostRoom();
+        CHECK(waitFor([&] { return caller.snapshot().room.length() == 6; }, 20));
+        if (const auto path = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT_ROOM", {}); path.isNotEmpty())
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> editor(caller.createEditor());
+            auto* button = dynamic_cast<juce::Button*>(editor->getChildComponent(0));
+            CHECK(button != nullptr);
+            button->triggerClick(); // press Host so the editor shows the host view
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(3000);
+            juce::File file(path); file.deleteFile();
+            juce::FileOutputStream out(file);
+            CHECK(juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), out));
+            CHECK(waitFor([&] { return caller.snapshot().room.length() == 6; }, 20));
+        }
+        friendSide.joinRoom(caller.snapshot().room.toLowerCase());
+        CHECK(waitFor([&] { return caller.snapshot().open && friendSide.snapshot().open; }, 30));
+        ShareProcessor late;
+        late.joinRoom("ZZZZZZ");
+        CHECK(waitFor([&] { return late.snapshot().error.isNotEmpty(); }, 10));
+        caller.hostRoom(); // restarting while waiting must cancel cleanly
+        caller.endSession();
+    }
 
     // A garbage code surfaces an error without crashing.
     ShareProcessor third;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DawShare VERSION 0.3.0 LANGUAGES C CXX)
+project(DawShare VERSION 0.4.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(JUCE_SOURCE_DIR "" CACHE PATH "Existing JUCE 8.0.15 checkout (optional)")
@@ -49,6 +49,10 @@ endif()
 if(NOT juice_patched STREQUAL juice_agent)
     file(WRITE "${juice_agent_header}" "${juice_patched}")
 endif()
+
+set(DAW_SHARE_SERVER "https://daw-share-codes-92848558.us-central1.run.app" CACHE STRING
+    "URL of the short-code server (server/); empty keeps the long pasted codes")
+add_compile_definitions(DAW_SHARE_SERVER="${DAW_SHARE_SERVER}")
 
 set(FORMATS VST3 Standalone)
 if(APPLE)

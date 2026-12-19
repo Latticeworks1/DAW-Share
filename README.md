@@ -1,6 +1,6 @@
 # DAW Share
 
-Direct file transfer between two people from inside a DAW. Builds VST3 and Standalone with JUCE 8; macOS also builds AU. Files travel peer to peer over a WebRTC data channel (libdatachannel, STUN only). There is no account, no server, no cloud storage and no relay, so the only size limit is free disk space.
+Direct file transfer between two people from inside a DAW. Builds VST3 and Standalone with JUCE 8; macOS also builds AU. Files travel peer to peer over a WebRTC data channel (libdatachannel, STUN only). There is no account, no cloud storage and no relay, so the only size limit is free disk space.
 
 <p align="center">
   <a href="https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-windows-setup.exe"><img src="https://img.shields.io/badge/Windows%20installer-0078D6?style=for-the-badge" alt="Windows installer"></a>
@@ -11,7 +11,7 @@ Direct file transfer between two people from inside a DAW. Builds VST3 and Stand
 
 ## Install
 
-On Windows, run `DAW-Share-windows-setup.exe`. It installs the VST3 to `C:\Program Files\Common Files\VST3` and the standalone app with a Start menu entry. On macOS, the pkg installs the VST3, AU and standalone app. Then rescan plugins in the DAW. Zips are provided for manual installation. Nothing is signed with a developer certificate: Windows SmartScreen needs More info, then Run anyway, and macOS needs Open Anyway under Privacy and Security. Both people need version 0.3.0 or later, because older versions cannot exchange files with it.
+On Windows, run `DAW-Share-windows-setup.exe`. It installs the VST3 to `C:\Program Files\Common Files\VST3` and the standalone app with a Start menu entry. On macOS, the pkg installs the VST3, AU and standalone app. Then rescan plugins in the DAW. Zips are provided for manual installation. Nothing is signed with a developer certificate: Windows SmartScreen needs More info, then Run anyway, and macOS needs Open Anyway under Privacy and Security. Both people need version 0.4.0 to use short codes.
 
 For a manually unzipped macOS build, clear the quarantine flag:
 
@@ -21,12 +21,11 @@ xattr -cr "DAW Share.app" "DAW Share.vst3" "DAW Share.component"
 
 ## Use
 
-1. One person presses Host and sends the code shown to the other person by any messenger.
-2. The other person copies that code, presses Join, then Paste code and connects. A reply code appears; they send it back.
-3. The host copies the reply code and presses Paste reply code. Both windows show a direct connection.
-4. Either side presses Send file (or drops a file on the window). The other side sees the name, type and size and chooses Accept or Decline; nothing is written before Accept. The type is read from the file extension. Accepted files are saved in `~/Music/DAW Share` and appear under a DRAG TO TRACK handle that can be dragged into a DAW track.
+1. One person presses Host and reads out the six-character code.
+2. The other presses Join, types the code and presses Connect. Both windows then show a direct connection.
+3. Either side presses Send file (or drops a file on the window). The other side sees the name, type and size and chooses Accept or Decline; nothing is written before Accept. The type is read from the file extension. Accepted files are saved in `~/Music/DAW Share` and appear under a DRAG TO TRACK handle.
 
-Codes are about 1,000 characters and contain the session description with the public addresses found through Google's STUN server. Anyone holding a code can attempt to connect, so share it only with the intended person. The connection is encrypted by DTLS, each file is verified with SHA-256 before it is kept, data beyond the announced size is rejected, and file names from the wire are reduced to a plain name before use.
+A small indicator shows whether the other side offered an IPv6 address and which family the link uses. A code works once and expires after ten minutes. The code server in `server/` only swaps the two connection descriptions, which include both public IP addresses, and keeps them in memory; files never pass through it. The connection is encrypted by DTLS, each file is verified with SHA-256, data beyond the announced size is rejected, and file names from the wire are reduced to a plain name. If the server cannot be reached, the host window shows the long code instead; the joining side needs the server unless the build has it disabled. Build with `-DDAW_SHARE_SERVER=` to use only those.
 
 If a direct path cannot be found (for example both peers sit behind symmetric NAT) the window reports that the peer is unreachable. No relay is configured. IPv6 is used when both machines have it, and the status line shows which family the connection took.
 

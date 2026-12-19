@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "Rendezvous.h"
 #include "Transfer.h"
 
 // The processor owns the connection so a transfer continues while the host closes and reopens the editor.
@@ -11,6 +12,10 @@ public:
         juce::String status, code, error, name, receivedPath;
         bool open = false, sending = false;
         uint64_t done = 0, total = 0;
+        juce::String room;          // short code shown by the host
+        bool serverFailed = false;  // fall back to the long pasted codes
+        juce::String route;         // how the open connection travels, e.g. "Connected directly over IPv6"
+        bool peerKnown = false, peerHasIPv6 = false; // read from the addresses in their connection description
         juce::String offerName; // non-empty while a file is waiting to be accepted
         uint64_t offerSize = 0;
     };
@@ -39,6 +44,9 @@ public:
     void startHost();
     void startJoin(const juce::String& offerCode);
     void applyReply(const juce::String& answerCode);
+    // Short-code versions, used when a code server is configured.
+    void hostRoom();
+    void joinRoom(const juce::String& room);
     void sendFile(const juce::File&);
     void respondToOffer(bool accept);
     void endSession();
@@ -50,5 +58,9 @@ private:
     mutable std::mutex lock;
     SessionState state;
     std::unique_ptr<Transfer> transfer;
+    juce::String waitForCode();
+    void notePeer(const juce::String& theirCode);
+    void serverProblem(const juce::String& message);
+    Rendezvous rendezvous; // declared after transfer so that it stops first
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareProcessor)
 };

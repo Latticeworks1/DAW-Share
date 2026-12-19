@@ -115,8 +115,8 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     drag.setColour(juce::TextButton::buttonColourId, text);
     drag.setColour(juce::TextButton::textColourOffId, background);
 
-    hostButton.onClick = [this] { mode = Mode::host; share.startHost(); };
-    joinButton.onClick = [this] { mode = Mode::join; share.endSession(); lastError.clear(); };
+    hostButton.onClick = [this] { mode = Mode::host; lastError.clear(); if (shortCodes) share.hostRoom(); else share.startHost(); };
+    joinButton.onClick = [this] { mode = Mode::join; share.endSession(); lastError.clear(); roomEntry.clear(); };
     resetButton.onClick = [this] { mode = Mode::none; share.endSession(); lastError.clear(); lastReceived.clear(); drag.staged = juce::File(); drag.setVisible(false); resized(); };
     copyButton.onClick = [this] { juce::SystemClipboard::copyTextToClipboard(ownCode.getText()); };
     pasteButton.onClick = [this]
@@ -136,6 +136,26 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
                 if (safe != nullptr && selection.getResult().existsAsFile()) safe->share.sendFile(selection.getResult());
             });
     };
+    addChildComponent(ipBadge);
+    ipBadge.setJustificationType(juce::Justification::centred);
+    ipBadge.setColour(juce::Label::textColourId, background);
+    addChildComponent(roomCode);
+    roomCode.setJustificationType(juce::Justification::centred);
+    roomCode.setFont(juce::Font(juce::FontOptions(56.0f, juce::Font::bold)));
+    roomCode.setColour(juce::Label::textColourId, text);
+    addChildComponent(roomEntry);
+    roomEntry.setInputRestrictions(8);
+    roomEntry.setJustification(juce::Justification::centred);
+    roomEntry.setFont(juce::Font(juce::FontOptions(32.0f, juce::Font::bold)));
+    roomEntry.setTextToShowWhenEmpty("code", text.withAlpha(0.35f));
+    roomEntry.setColour(juce::TextEditor::backgroundColourId, panel);
+    roomEntry.setColour(juce::TextEditor::textColourId, text);
+    addChildComponent(connectButton);
+    connectButton.setColour(juce::TextButton::buttonColourId, accent);
+    connectButton.setColour(juce::TextButton::textColourOffId, background);
+    connectButton.onClick = [this] { lastError.clear(); share.joinRoom(roomEntry.getText()); };
+    roomEntry.onReturnKey = connectButton.onClick;
+    if (shortCodes) joinButton.setButtonText("Join: type their code");
     drag.setWantsKeyboardFocus(true);
     addChildComponent(offer);
     offer.onAnswer = [this](bool accepted) { offer.setVisible(false); share.respondToOffer(accepted); };
@@ -162,6 +182,10 @@ void ShareEditor::resized()
     area.removeFromTop(8);
     step.setBounds(area.removeFromTop(44));
     auto codeRow = area.removeFromTop(112);
+    roomCode.setBounds(codeRow);
+    auto entry = codeRow.withSizeKeepingCentre(360, 56);
+    connectButton.setBounds(entry.removeFromRight(130));
+    roomEntry.setBounds(entry.withTrimmedRight(10));
     auto buttons = codeRow.removeFromRight(130);
     ownCode.setBounds(codeRow);
     copyButton.setBounds(buttons.removeFromTop(32).withTrimmedLeft(8));
@@ -170,6 +194,7 @@ void ShareEditor::resized()
     status.setBounds(area.removeFromTop(26));
     auto sendRow = area.removeFromTop(32);
     sendButton.setBounds(sendRow.removeFromLeft(150));
+    ipBadge.setBounds(sendRow.removeFromRight(230).reduced(0, 4));
     area.removeFromTop(8);
     bar.setBounds(area.removeFromTop(22));
     area.removeFromTop(8);
@@ -210,6 +235,25 @@ void ShareEditor::refresh()
 
     if (s.open && s.offerName.isNotEmpty()) offer.show(s.offerName, s.offerSize);
     else offer.setVisible(false);
+
+    const bool useRooms = shortCodes && !(mode == Mode::host && s.serverFailed);
+    ownCode.setVisible(!useRooms);
+    copyButton.setVisible(!useRooms);
+    pasteButton.setVisible(!useRooms);
+    roomCode.setVisible(useRooms && mode == Mode::host && !s.open);
+    roomCode.setText(s.room.isEmpty() ? juce::String("......") : s.room, juce::dontSendNotification);
+    roomEntry.setVisible(useRooms && mode == Mode::join && !s.open);
+    connectButton.setVisible(roomEntry.isVisible());
+    if (useRooms && !s.open)
+        step.setText(mode == Mode::none ? "One of you presses Host and reads the code out. The other presses Join and types it."
+                     : mode == Mode::host ? "Tell them this code. It works once, for ten minutes."
+                                          : "Type the code they tell you, then press Connect.", juce::dontSendNotification);
+
+    ipBadge.setVisible(s.peerKnown);
+    const bool linkIPv6 = s.open && s.route.endsWith("IPv6");
+    ipBadge.setText(s.open ? (linkIPv6 ? "Linked over IPv6" : s.peerHasIPv6 ? "Linked over IPv4 (they have IPv6)" : "Linked over IPv4")
+                           : (s.peerHasIPv6 ? "They have IPv6" : "They have no IPv6"), juce::dontSendNotification);
+    ipBadge.setColour(juce::Label::backgroundColourId, linkIPv6 || (!s.open && s.peerHasIPv6) ? juce::Colour(0xff3fb950) : juce::Colour(0xff8b949e));
 
     progress = s.total > 0 ? (double) s.done / (double) s.total : 0.0;
     received.setText(s.total > 0 && s.done < s.total
