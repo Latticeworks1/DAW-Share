@@ -26,7 +26,10 @@ public:
         juce::String room;          // short code shown by the host
         bool viaRoom = false;       // this connection is being set up with a short code
         bool serverFailed = false;  // fall back to the long pasted codes
-        juce::String status, code, error, name, receivedPath;
+        bool lookingUp = false;     // a typed short code is being fetched
+        bool slow = false;          // connecting has taken long enough to need explaining
+        juce::String status;        // the latest event; what the session is doing is read from the fields above
+        juce::String code, error, name, receivedPath;
         bool open = false, sending = false;
         uint64_t done = 0, total = 0;
         juce::String route;         // how the open connection travels, e.g. "Connected directly over IPv6"
@@ -83,7 +86,8 @@ public:
     void stopLive();
     void respondToLive(bool accept); // also used to stop listening
     bool canStream = true;           // false in the standalone app, which has no input
-    void endSession();               // disconnect; the pairing stays saved
+    void endSession();               // disconnect; the pairing and the list of received files stay
+    void dismissMessage();           // the user has moved on from the last event or problem
     SessionState snapshot() const;
     static juce::File receiveFolder();
     juce::File pairingFile = Pairing::defaultFile();

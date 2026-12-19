@@ -17,7 +17,7 @@ private:
     class DragHandle final : public juce::TextButton
     {
     public:
-        DragHandle() : TextButton("DRAG TO TRACK") {}
+        DragHandle() = default;
         juce::File staged;
         void mouseDown(const juce::MouseEvent& event) override { dragging = false; TextButton::mouseDown(event); }
         void mouseDrag(const juce::MouseEvent& event) override
@@ -48,22 +48,20 @@ private:
     void timerCallback() override;
     void refresh();
     ShareProcessor& share;
-    bool joining = false; // Join was pressed and no code has been pasted yet
-    juce::TextButton hostButton {"Host: new code"}, joinButton {"Join: paste code"}, reconnectButton {"Reconnect"}, resetButton {"Disconnect"};
-    juce::Label step, status, received;
-    juce::TextEditor ownCode;
-    juce::TextButton copyButton {"Copy code"}, pasteButton {"Paste reply code"};
-    juce::TextButton sendButton {"Send file..."};
-    juce::Label ipBadge, roomCode;
-    juce::TextEditor roomEntry;
-    juce::TextButton connectButton {"Connect"};
+    bool joining = false; // Join was pressed and no code has been entered yet
+    juce::Label headline, detail, roomCode, transferText, receivedHeading, notice;
+    juce::TextButton startButton {"Start a session"}, joinButton {"Join with a code"}, reconnectButton {"Reconnect"};
+    juce::TextButton endButton; // Back, Cancel, Stop or Disconnect, according to what there is to leave
+    juce::TextEditor roomEntry, ownCode;
+    juce::TextButton connectButton {"Connect"}, copyButton {"Copy code"}, pasteButton;
+    juce::TextButton sendButton {"Send file..."}, liveButton {"Go live"}, recordButton {"Record"}, listenButton {"Stop listening"};
     const bool shortCodes = Rendezvous::server().isNotEmpty();
     double progress = 0.0;
     juce::ProgressBar bar {progress};
     std::array<DragHandle, 6> drags; // newest received files first
-    juce::TextButton recordButton {"Record"}, listenButton {"Stop listening"}, liveButton {"Go live"};
-    bool wasOpen = false;
-    juce::StringArray shownClips;
+    juce::Colour tone;               // of the state dot; transparent while there is no session
+    juce::Rectangle<int> dot;
+    juce::uint32 copiedUntil = 0;
     OfferPanel offer;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String lastError;

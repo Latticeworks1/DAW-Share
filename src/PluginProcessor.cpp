@@ -117,8 +117,8 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
     {
         record([&]
         {
-            state.status = text;
             if (juce::String(text).startsWith("Connected")) state.route = text;
+            else state.status = text;
         });
     };
     events.progress = [this, record](bool sending, uint64_t done, uint64_t total, const std::string& name)
@@ -201,7 +201,9 @@ void ShareProcessor::endSession()
         std::lock_guard<std::mutex> guard(lock);
         old = std::move(transfer);
         ++generation;
+        const auto received = state.clips;
         state = {};
+        state.clips = received;
         pairing = {};
         takes.clear();
         inFlight = {};
@@ -211,6 +213,12 @@ void ShareProcessor::endSession()
     old.reset(); // destroyed outside the lock: its callbacks take the lock
     preview.reset();
     incoming.stream.flush();
+}
+
+void ShareProcessor::dismissMessage()
+{
+    std::lock_guard<std::mutex> guard(lock);
+    state.error = state.status = {};
 }
 
 void ShareProcessor::startHost()
@@ -231,7 +239,6 @@ void ShareProcessor::startHost()
         pairing.me = identity;
         state.hosting = true;
         state.phase = Phase::awaitingReply;
-        state.status = "Creating code";
     }
     const int mine = generation;
     fresh->createOffer([this, mine](std::string code)
@@ -239,7 +246,6 @@ void ShareProcessor::startHost()
         std::lock_guard<std::mutex> guard(lock);
         if (mine != generation) return;
         state.code = pairing.myCode = code;
-        state.status = "Waiting for their reply code";
     });
     startSupervisor();
 }
@@ -270,7 +276,6 @@ void ShareProcessor::join(const juce::String& offerCode)
         pairing.me = identity;
         pairing.theirCode = offerCode.trim();
         state.phase = Phase::connecting;
-        state.status = "Creating reply code";
     }
     attempt();
     startSupervisor();
@@ -288,8 +293,8 @@ void ShareProcessor::applyReply(const juce::String& answerCode)
         const bool first = state.phase == Phase::awaitingReply;
         pairing.theirCode = answerCode.trim();
         state.phase = Phase::connecting;
-        state.status = "Connecting";
-        state.error = {};
+        state.slow = false;
+        state.error = state.status = {};
         tryingSince = now();
         nextAttempt = first ? now() + hostAttemptMs : now(); // a second paste starts over with the new code
         if (first) current = transfer;
@@ -316,7 +321,6 @@ void ShareProcessor::reconnect()
         state.reconnecting = true;
         state.code = saved.myCode;
         state.phase = Phase::connecting;
-        state.status = "Reconnecting";
         tryingSince = now();
         nextAttempt = now();
     }
@@ -356,7 +360,6 @@ void ShareProcessor::attempt()
             std::lock_guard<std::mutex> guard(lock);
             if (mine != generation || pairing.myCode.isNotEmpty()) return; // the first reply code stays valid
             state.code = pairing.myCode = code;
-            state.status = "Send this reply code back";
             nextAttempt = now() + guestAttemptMs;
         });
     }
@@ -372,7 +375,7 @@ void ShareProcessor::connected()
         openedFlag = false;
         state.phase = Phase::connected;
         state.reconnecting = true;
-        state.theyLeft = false;
+        state.theyLeft = state.slow = false;
         state.error = {};
         tryingSince = 0;
         save = pairing;
@@ -392,7 +395,8 @@ void ShareProcessor::lost()
         ++generation;
         closedFlag = openedFlag = asked = false;
         state.phase = Phase::connecting;
-        state.status = state.theyLeft ? "They left. Waiting for them to come back." : "Connection lost. Reconnecting.";
+        state.status = {};
+        state.slow = false;
         state.theyAccept = state.liveOffered = state.sending = false;
         state.offerName = state.route = {};
         state.done = state.total = 0;
@@ -446,8 +450,7 @@ void ShareProcessor::supervise()
                 if (closed) { closedFlag = false; nextAttempt = juce::jmin(nextAttempt, now() + 2000); }
                 // The first reply code must exist before the connection that produces it may be replaced.
                 due = now() >= nextAttempt && (pairing.hosting || pairing.myCode.isNotEmpty() || !transfer);
-                if (tryingSince != 0 && now() - tryingSince > explainAfterMs)
-                    state.status = "Still trying. Both of you need IPv6, or routers that allow a direct connection.";
+                state.slow = tryingSince != 0 && now() - tryingSince > explainAfterMs;
             }
             if (due) { current.reset(); attempt(); }
         }
@@ -465,8 +468,8 @@ void ShareProcessor::respondToOffer(bool accept)
     {
         std::lock_guard<std::mutex> guard(lock);
         current = transfer;
+        state.status = accept ? juce::String() : "You declined " + state.offerName;
         state.offerName = {};
-        state.status = accept ? "Receiving" : "Declined";
     }
     if (current) current->respond(accept);
 }
@@ -478,7 +481,7 @@ void ShareProcessor::respondToLive(bool accept)
         std::lock_guard<std::mutex> guard(lock);
         current = transfer;
         state.liveOffered = false; state.listening = accept;
-        state.status = accept ? "Listening" : "Not listening";
+        state.status = {};
     }
     if (!accept) { preview.reset(); incoming.stream.flush(); }
     if (current) current->respondLive(accept);
@@ -631,7 +634,7 @@ void ShareProcessor::serverProblem(const juce::String& message)
     if (rendezvous.stopped()) return;
     std::lock_guard<std::mutex> guard(lock);
     state.serverFailed = true;
-    state.status = message;
+    state.error = message;
 }
 
 void ShareProcessor::hostRoom()
@@ -644,18 +647,18 @@ void ShareProcessor::hostRoom()
         if (offer.isEmpty()) return;
         const auto created = rendezvous.request("/rooms", offer);
         const auto room = juce::JSON::parse(created.body)["room"].toString();
-        if (created.status != 201 || room.isEmpty()) return serverProblem("The code server did not answer. Use the long code.");
+        if (created.status != 201 || room.isEmpty()) return serverProblem("The code server did not answer. Use the long code instead.");
         {
             std::lock_guard<std::mutex> guard(lock);
-            state.room = room; state.status = "Waiting for them to enter the code";
+            state.room = room;
         }
         for (int failures = 0; !rendezvous.stopped();)
         {
             const auto reply = rendezvous.request("/rooms/" + room + "/answer");
             if (reply.status == 200) return applyReply(juce::JSON::parse(reply.body)["code"].toString());
             if (reply.status == 204) { failures = 0; continue; }
-            if (reply.status == 404) return serverProblem("The code expired. Press Disconnect, then Host for a new one.");
-            if (++failures >= 3) return serverProblem("Lost the code server. Use the long code.");
+            if (reply.status == 404) return serverProblem("That code expired. Cancel and start again.");
+            if (++failures >= 3) return serverProblem("Lost the code server. Use the long code instead.");
             juce::Thread::sleep(1000);
         }
     });
@@ -667,7 +670,7 @@ void ShareProcessor::joinRoom(const juce::String& typed)
     endSession();
     const auto room = typed.toUpperCase().retainCharacters("ABCDEFGHJKMNPQRSTUVWXYZ23456789");
     if (room.length() != 6) { std::lock_guard<std::mutex> guard(lock); state.error = "The code is six letters and numbers."; return; }
-    { std::lock_guard<std::mutex> guard(lock); state.status = "Looking up the code"; }
+    { std::lock_guard<std::mutex> guard(lock); state.lookingUp = true; }
     rendezvous.start([this, room]
     {
         const auto found = rendezvous.request("/rooms/" + room);
@@ -677,17 +680,17 @@ void ShareProcessor::joinRoom(const juce::String& typed)
         if (found.status != 200 || !Transfer::decodeCode(theirs.toStdString(), sdp))
         {
             std::lock_guard<std::mutex> guard(lock);
-            state.status = {};
+            state.lookingUp = false;
             state.error = found.status == 404 ? "No such code. Check it, or ask for a new one."
                         : found.status == 409 ? "That code has already been used."
                         : "The code server did not answer.";
             return;
         }
-        { std::lock_guard<std::mutex> guard(lock); state.viaRoom = true; }
+        { std::lock_guard<std::mutex> guard(lock); state.viaRoom = true; state.lookingUp = false; }
         join(theirs);
         const auto answer = waitForCode();
         if (answer.isNotEmpty() && rendezvous.request("/rooms/" + room + "/answer", answer).status != 204)
-            serverProblem("Could not send the reply. Ask for a new code.");
+            serverProblem("Could not send the reply. Send them the long code instead.");
     });
 }
 

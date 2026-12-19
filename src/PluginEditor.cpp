@@ -2,7 +2,14 @@
 
 namespace
 {
-const juce::Colour background(0xff0d1117), panel(0xff161b22), text(0xffe6edf3), accent(0xff58a6ff), danger(0xfff85149);
+const juce::Colour background(0xff0d1117), panel(0xff21262d), text(0xffe6edf3), muted(0xff9da7b3), accent(0xff58a6ff), danger(0xfff85149),
+    good(0xff3fb950), warning(0xffd29922);
+
+void colour(juce::TextButton& button, juce::Colour fill, juce::Colour label = text)
+{
+    button.setColour(juce::TextButton::buttonColourId, fill);
+    button.setColour(juce::TextButton::textColourOffId, label);
+}
 
 juce::String sizeText(uint64_t bytes)
 {
@@ -46,7 +53,7 @@ ShareEditor::OfferPanel::OfferPanel()
 void ShareEditor::OfferPanel::show(const juce::String& fileName, uint64_t size)
 {
     forLive = false;
-    title = "Someone wants to send you a file";
+    title = "They want to send you a file";
     name = fileName;
     extension = fileName.fromLastOccurrenceOf(".", false, false);
     if (extension == fileName) extension = {};
@@ -105,56 +112,76 @@ void ShareEditor::OfferPanel::resized()
 
 ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), share(owner)
 {
-    for (auto* control : {&hostButton, &joinButton, &reconnectButton, &resetButton, &copyButton, &pasteButton, &sendButton})
+    const auto style = [this](juce::Label& label, float size, juce::Colour ink, bool bold = false)
     {
-        addAndMakeVisible(*control);
-        control->setColour(juce::TextButton::buttonColourId, panel);
-        control->setColour(juce::TextButton::textColourOffId, text);
-    }
-    for (auto* label : {&step, &status, &received})
-    {
-        addAndMakeVisible(*label);
-        label->setColour(juce::Label::textColourId, text);
-        label->setMinimumHorizontalScale(1.0f);
-    }
-    addAndMakeVisible(ownCode);
-    addAndMakeVisible(bar);
-    for (auto& handle : drags) { addChildComponent(handle); handle.setColour(juce::TextButton::buttonColourId, text); handle.setColour(juce::TextButton::textColourOffId, background); }
-    for (auto* button : {&recordButton, &liveButton, &listenButton})
+        addChildComponent(label);
+        label.setFont(juce::Font(juce::FontOptions(size, bold ? juce::Font::bold : juce::Font::plain)));
+        label.setColour(juce::Label::textColourId, ink);
+        label.setJustificationType(juce::Justification::topLeft);
+        label.setBorderSize({});
+        label.setMinimumHorizontalScale(1.0f);
+    };
+    style(headline, 24.0f, text, true);
+    style(detail, 15.0f, muted);
+    style(roomCode, 56.0f, text, true);
+    style(transferText, 14.0f, text);
+    style(receivedHeading, 14.0f, muted);
+    style(notice, 14.0f, muted);
+    headline.setVisible(true);
+    detail.setVisible(true);
+    notice.setVisible(true);
+    receivedHeading.setText("Received. Drag a file onto a track.", juce::dontSendNotification);
+
+    for (auto* button : {&startButton, &joinButton, &reconnectButton, &endButton, &connectButton, &copyButton, &pasteButton,
+                         &sendButton, &liveButton, &recordButton, &listenButton})
     {
         addChildComponent(*button);
-        button->setColour(juce::TextButton::buttonColourId, panel);
-        button->setColour(juce::TextButton::textColourOffId, text);
+        colour(*button, panel);
     }
-    recordButton.onClick = [this]
-    {
-        lastError.clear();
-        if (share.snapshot().recording) share.stopRecording(); else share.startRecording();
-    };
-    liveButton.onClick = [this]
-    {
-        lastError.clear();
-        if (share.snapshot().live) share.stopLive(); else share.startLive();
-    };
-    listenButton.onClick = [this] { share.respondToLive(false); };
+    colour(connectButton, accent, background);
+    colour(sendButton, accent, background);
+    for (auto& handle : drags) { addChildComponent(handle); colour(handle, panel); }
+    addChildComponent(bar);
+    bar.setColour(juce::ProgressBar::foregroundColourId, accent);
+    addChildComponent(ownCode);
     ownCode.setMultiLine(true, true);
     ownCode.setReadOnly(true);
     ownCode.setColour(juce::TextEditor::backgroundColourId, panel);
     ownCode.setColour(juce::TextEditor::textColourId, text);
     ownCode.setColour(juce::TextEditor::outlineColourId, panel);
-    bar.setColour(juce::ProgressBar::foregroundColourId, accent);
+    addChildComponent(roomEntry);
+    roomEntry.setJustification(juce::Justification::centred);
+    roomEntry.setFont(juce::Font(juce::FontOptions(32.0f, juce::Font::bold)));
+    roomEntry.setTextToShowWhenEmpty("code", text.withAlpha(0.35f));
+    roomEntry.setColour(juce::TextEditor::backgroundColourId, panel);
+    roomEntry.setColour(juce::TextEditor::textColourId, text);
 
-    hostButton.onClick = [this] { joining = false; lastError.clear(); if (shortCodes) share.hostRoom(); else share.startHost(); };
-    joinButton.onClick = [this] { joining = true; share.endSession(); lastError.clear(); roomEntry.clear(); };
-    reconnectButton.onClick = [this] { joining = false; lastError.clear(); share.reconnect(); };
-    resetButton.onClick = [this] { joining = false; share.endSession(); lastError.clear(); };
-    copyButton.onClick = [this] { juce::SystemClipboard::copyTextToClipboard(ownCode.getText()); };
+    startButton.onClick = [this] { if (shortCodes) share.hostRoom(); else share.startHost(); refresh(); };
+    joinButton.onClick = [this]
+    {
+        share.endSession();
+        joining = true;
+        roomEntry.clear();
+        refresh();
+        if (roomEntry.isShowing()) roomEntry.grabKeyboardFocus();
+    };
+    reconnectButton.onClick = [this] { share.reconnect(); refresh(); };
+    endButton.onClick = [this] { joining = false; share.endSession(); refresh(); };
+    connectButton.onClick = [this] { share.joinRoom(roomEntry.getText()); refresh(); };
+    roomEntry.onReturnKey = connectButton.onClick;
+    copyButton.onClick = [this]
+    {
+        juce::SystemClipboard::copyTextToClipboard(ownCode.isVisible() ? ownCode.getText() : roomCode.getText());
+        copiedUntil = juce::Time::getMillisecondCounter() + 1500;
+        refresh();
+    };
     pasteButton.onClick = [this]
     {
         const auto pasted = juce::SystemClipboard::getTextFromClipboard().trim();
-        lastError.clear();
-        if (joining) { joining = false; share.startJoin(pasted); } // only without a code server
+        share.dismissMessage();
+        if (joining) share.startJoin(pasted); // only without a code server
         else share.applyReply(pasted);
+        refresh();
     };
     sendButton.onClick = [this]
     {
@@ -163,28 +190,24 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
         chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
             [safe](const juce::FileChooser& selection)
             {
-                if (safe != nullptr && selection.getResult().existsAsFile()) safe->share.sendFile(selection.getResult());
+                if (safe == nullptr || ! selection.getResult().existsAsFile()) return;
+                safe->share.dismissMessage();
+                safe->share.sendFile(selection.getResult());
             });
     };
-    addChildComponent(roomCode);
-    roomCode.setJustificationType(juce::Justification::centred);
-    roomCode.setFont(juce::Font(juce::FontOptions(56.0f, juce::Font::bold)));
-    roomCode.setColour(juce::Label::textColourId, text);
-    addChildComponent(roomEntry);
-    roomEntry.setJustification(juce::Justification::centred);
-    roomEntry.setFont(juce::Font(juce::FontOptions(32.0f, juce::Font::bold)));
-    roomEntry.setTextToShowWhenEmpty("code", text.withAlpha(0.35f));
-    roomEntry.setColour(juce::TextEditor::backgroundColourId, panel);
-    roomEntry.setColour(juce::TextEditor::textColourId, text);
-    addChildComponent(connectButton);
-    connectButton.setColour(juce::TextButton::buttonColourId, accent);
-    connectButton.setColour(juce::TextButton::textColourOffId, background);
-    connectButton.onClick = [this] { lastError.clear(); share.joinRoom(roomEntry.getText()); };
-    roomEntry.onReturnKey = connectButton.onClick;
-    if (shortCodes) joinButton.setButtonText("Join: type their code");
-    addChildComponent(ipBadge);
-    ipBadge.setJustificationType(juce::Justification::centred);
-    ipBadge.setColour(juce::Label::textColourId, background);
+    recordButton.onClick = [this]
+    {
+        share.dismissMessage();
+        if (share.snapshot().recording) share.stopRecording(); else share.startRecording();
+        refresh();
+    };
+    liveButton.onClick = [this]
+    {
+        share.dismissMessage();
+        if (share.snapshot().live) share.stopLive(); else share.startLive();
+        refresh();
+    };
+    listenButton.onClick = [this] { share.respondToLive(false); refresh(); };
     addChildComponent(offer);
     offer.onAnswer = [this](bool accepted)
     {
@@ -200,155 +223,223 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
 
 ShareEditor::~ShareEditor() { stopTimer(); }
 
-void ShareEditor::paint(juce::Graphics& g) { g.fillAll(background); }
+void ShareEditor::paint(juce::Graphics& g)
+{
+    g.fillAll(background);
+    if (tone.isTransparent()) return;
+    g.setColour(tone);
+    g.fillEllipse(dot.toFloat());
+}
 
+// Hidden controls take no room, so each state is laid out from the top with only what it uses.
 void ShareEditor::resized()
 {
     offer.setBounds(getLocalBounds());
-    auto area = getLocalBounds().reduced(12);
-    auto row = area.removeFromTop(32);
-    const int width = (row.getWidth() - 24) / 4;
-    hostButton.setBounds(row.removeFromLeft(width));
-    row.removeFromLeft(8);
-    joinButton.setBounds(row.removeFromLeft(width));
-    row.removeFromLeft(8);
-    reconnectButton.setBounds(row.removeFromLeft(width));
-    resetButton.setBounds(row.removeFromRight(width));
+    auto area = getLocalBounds().reduced(20);
+    notice.setBounds(area.removeFromBottom(36));
+
+    auto top = area.removeFromTop(32);
+    if (endButton.isVisible()) endButton.setBounds(top.removeFromRight(110));
+    if (! tone.isTransparent())
+    {
+        dot = top.removeFromLeft(12).withSizeKeepingCentre(12, 12);
+        top.removeFromLeft(10);
+    }
+    headline.setBounds(top.withTrimmedTop(3));
     area.removeFromTop(8);
-    step.setBounds(area.removeFromTop(44));
-    auto codeRow = area.removeFromTop(wasOpen ? 0 : 112); // codes are finished with once connected
-    roomCode.setBounds(codeRow);
-    auto entry = codeRow.withSizeKeepingCentre(360, juce::jmin(56, codeRow.getHeight()));
-    connectButton.setBounds(entry.removeFromRight(130));
-    roomEntry.setBounds(entry.withTrimmedRight(10));
-    auto buttons = codeRow.removeFromRight(130);
-    ownCode.setBounds(codeRow);
-    copyButton.setBounds(buttons.removeFromTop(32).withTrimmedLeft(8));
-    pasteButton.setBounds(buttons.removeFromTop(40).withTrimmedLeft(8).withTrimmedTop(8));
-    area.removeFromTop(8);
-    auto statusRow = area.removeFromTop(26);
-    ipBadge.setBounds(statusRow.removeFromRight(230).reduced(0, 3));
-    status.setBounds(statusRow);
-    auto sendRow = area.removeFromTop(32);
-    sendButton.setBounds(sendRow.removeFromLeft(120));
-    sendRow.removeFromLeft(8);
-    recordButton.setBounds(sendRow.removeFromLeft(150));
-    sendRow.removeFromLeft(8);
-    liveButton.setBounds(sendRow.removeFromLeft(110));
-    sendRow.removeFromLeft(8);
-    listenButton.setBounds(sendRow.removeFromLeft(120));
-    area.removeFromTop(8);
-    bar.setBounds(area.removeFromTop(22));
-    area.removeFromTop(8);
-    received.setBounds(area.removeFromTop(26));
-    for (auto& handle : drags)
-        if (handle.isVisible()) handle.setBounds(area.removeFromTop(area.getHeight() >= 34 ? 34 : 0).reduced(0, 3));
+    detail.setBounds(area.removeFromTop(40));
+    area.removeFromTop(12);
+
+    for (auto* choice : {&reconnectButton, &startButton, &joinButton})
+        if (choice->isVisible())
+        {
+            choice->setBounds(area.removeFromTop(44).removeFromLeft(320));
+            area.removeFromTop(10);
+        }
+
+    if (roomCode.isVisible())
+    {
+        roomCode.setBounds(area.removeFromTop(68));
+        if (copyButton.isVisible()) copyButton.setBounds(area.removeFromTop(32).removeFromLeft(130));
+    }
+    else if (roomEntry.isVisible())
+    {
+        auto entry = area.removeFromTop(56).removeFromLeft(360);
+        connectButton.setBounds(entry.removeFromRight(130));
+        roomEntry.setBounds(entry.withTrimmedRight(10));
+    }
+    else if (ownCode.isVisible())
+    {
+        auto row = area.removeFromTop(112);
+        auto buttons = row.removeFromRight(130).withTrimmedLeft(8);
+        ownCode.setBounds(row);
+        copyButton.setBounds(buttons.removeFromTop(32));
+        if (pasteButton.isVisible()) pasteButton.setBounds(buttons.removeFromTop(40).withTrimmedTop(8));
+        area.removeFromTop(12);
+    }
+    else if (pasteButton.isVisible()) pasteButton.setBounds(area.removeFromTop(44).removeFromLeft(320));
+
+    juce::Array<juce::Component*> actions;
+    for (auto* action : {&sendButton, &liveButton, &recordButton, &listenButton})
+        if (action->isVisible()) actions.add(action);
+    if (! actions.isEmpty())
+    {
+        auto row = area.removeFromTop(40);
+        const int width = juce::jmin(160, (row.getWidth() - 8 * (actions.size() - 1)) / actions.size());
+        for (auto* action : actions) { action->setBounds(row.removeFromLeft(width)); row.removeFromLeft(8); }
+    }
+
+    if (bar.isVisible())
+    {
+        area.removeFromTop(14);
+        transferText.setBounds(area.removeFromTop(20));
+        bar.setBounds(area.removeFromTop(18));
+    }
+    if (receivedHeading.isVisible())
+    {
+        area.removeFromTop(16);
+        receivedHeading.setBounds(area.removeFromTop(22));
+        for (auto& handle : drags)
+            if (handle.isVisible()) handle.setBounds(area.removeFromTop(area.getHeight() >= 34 ? 34 : 0).reduced(0, 3));
+    }
 }
 
+// What the session is doing decides the headline, the instruction and which controls exist. Events and problems go to the
+// one message line at the bottom.
 void ShareEditor::refresh()
 {
     const auto s = share.snapshot();
-    if (s.error.isNotEmpty()) lastError = s.error;
-
     using Phase = ShareProcessor::Phase;
     const bool idle = s.phase == Phase::idle;
-    if (s.open) lastError.clear();
-
-    juce::String instruction;
-    if (s.open) instruction = "Connected. Go live, record a take, or send a file or drop one here. Files you receive are saved in " + ShareProcessor::receiveFolder().getFullPathName() + ".";
-    else if (idle && joining) instruction = "Copy the code the host sent you, then press Paste code and connect.";
-    else if (idle) instruction = s.canReconnect ? "Press Reconnect to rejoin the person you were connected to, or start again with a new code."
-                                                : "Host creates a code, the other person joins with it, and sends the reply code back.";
-    else if (s.reconnecting) instruction = "Nothing needs to be sent again. Leave this open, or press Disconnect to stop trying.";
-    else if (s.hosting) instruction = "Send this code to the other person. When they send a reply code back, copy it and press Paste reply code.";
-    else instruction = "Send this reply code back to the host. The connection opens when they paste it.";
-    const bool useRooms = shortCodes && (idle || s.reconnecting || (s.viaRoom && ! s.serverFailed));
     if (! idle) joining = false;
-    if (useRooms && ! s.open && ! s.reconnecting)
+    const bool entering = idle && joining && ! s.lookingUp;
+    const bool choosing = idle && ! joining && ! s.lookingUp;
+    const bool waiting = ! idle && ! s.open;
+    const bool lost = waiting && s.reconnecting;
+    // Long codes are used without a code server, or when it failed during this exchange.
+    const bool exchanging = waiting && ! s.reconnecting;
+    const bool longCode = exchanging && ! (shortCodes && s.viaRoom && ! s.serverFailed);
+    const bool readingOut = exchanging && ! longCode && s.hosting && s.phase == Phase::awaitingReply;
+    const juce::String slow = ! s.slow ? juce::String()
+        : s.peerKnown && ! s.peerHasIPv6 ? "Still trying. Their network has no IPv6, so it depends on their router."
+                                         : "Still trying. Both of you need IPv6, or routers that allow a direct connection.";
+
+    juce::String title, instruction;
+    if (s.open)
     {
-        if (idle && joining) instruction = "Type the code they tell you, then press Connect.";
-        else if (idle) instruction = s.canReconnect ? "Press Reconnect to rejoin the person you were connected to, or start again with a new code."
-                                                    : "One of you presses Host and reads the code out. The other presses Join and types it.";
-        else if (s.hosting) instruction = "Tell them this code. It works once, for ten minutes.";
-        else instruction = "Connecting.";
+        title = "Connected";
+        instruction = s.live ? (s.theyAccept ? "They are hearing your audio." : "Waiting for them to accept your audio.")
+                    : s.recording ? "Recording. They get the take when you stop."
+                    : s.listening ? "You are hearing their audio."
+                                  : "Send a file, or drop one on this window.";
+        if (s.route.startsWith("Connected directly"))
+            instruction << "\n" << s.route.replace("Connected directly", "Direct link") << ".";
     }
-    step.setText(instruction, juce::dontSendNotification);
-    ownCode.setVisible(! useRooms);
-    copyButton.setVisible(! useRooms);
-    pasteButton.setVisible(! useRooms);
-    roomCode.setVisible(useRooms && s.viaRoom && s.hosting && ! s.open && ! s.reconnecting);
-    roomCode.setText(s.room.isEmpty() ? juce::String("......") : s.room, juce::dontSendNotification);
-    roomEntry.setVisible(useRooms && idle && joining);
-    connectButton.setVisible(roomEntry.isVisible());
-
-    ownCode.setText(s.code, false);
-    copyButton.setEnabled(s.code.isNotEmpty());
-    pasteButton.setButtonText(joining ? "Paste code and connect" : "Paste reply code");
-    pasteButton.setEnabled(joining || (s.hosting && !s.reconnecting && !s.open && s.code.isNotEmpty()));
-    hostButton.setEnabled(idle);
-    joinButton.setEnabled(idle);
-    reconnectButton.setEnabled(idle && s.canReconnect);
-    resetButton.setEnabled(!idle);
-    sendButton.setEnabled(s.open);
-
-    if (lastError.isNotEmpty())
+    else if (lost)
     {
-        status.setText(lastError, juce::dontSendNotification);
-        status.setColour(juce::Label::textColourId, danger);
+        title = s.theyLeft ? "They disconnected" : "Reconnecting";
+        instruction = slow.isNotEmpty() ? slow : juce::String("Waiting for them to come back. Leave this open; no code is needed.");
+    }
+    else if (readingOut)
+    {
+        title = s.room.isEmpty() ? "Getting a code" : "Read them this code";
+        instruction = "It works once, for ten minutes. You connect as soon as they enter it.";
+    }
+    else if (longCode && s.hosting && s.phase == Phase::awaitingReply)
+    {
+        title = s.code.isEmpty() ? "Creating a code" : "Send them this code";
+        instruction = "Then copy the code they send back and press Paste reply.";
+    }
+    else if (longCode && ! s.hosting)
+    {
+        title = s.code.isEmpty() ? "Creating a reply code" : "Send this reply code back";
+        instruction = slow.isNotEmpty() ? slow : juce::String("You connect when they paste it.");
+    }
+    else if (waiting) { title = "Connecting"; instruction = slow; }
+    else if (s.lookingUp) title = "Looking up the code";
+    else if (entering)
+    {
+        title = "Enter their code";
+        instruction = shortCodes ? "Six letters and numbers, read to you by the other person."
+                                 : "Copy the code they sent you, then press Paste code.";
     }
     else
     {
-        auto line = s.open && s.status.isEmpty() ? juce::String("Connected directly") : s.status;
-        if (s.takesWaiting > 0) line << "  -  " << s.takesWaiting << (s.takesWaiting == 1 ? " take waiting to be sent" : " takes waiting to be sent");
-        status.setText(line, juce::dontSendNotification);
-        status.setColour(juce::Label::textColourId, text);
+        title = "DAW Share";
+        instruction = s.canReconnect ? "Reconnect to the last person, or start again."
+                                     : "One of you starts a session and reads out the code. The other joins with it.";
     }
+    headline.setText(title, juce::dontSendNotification);
+    detail.setText(instruction, juce::dontSendNotification);
+
+    const auto dotColour = s.open ? good : idle && ! s.lookingUp ? juce::Colours::transparentBlack : warning;
+    if (dotColour != tone) { tone = dotColour; repaint(); }
+
+    startButton.setVisible(choosing);
+    joinButton.setVisible(choosing);
+    reconnectButton.setVisible(choosing && s.canReconnect);
+    colour(startButton, s.canReconnect ? panel : accent, s.canReconnect ? text : background);
+    colour(reconnectButton, accent, background);
+    endButton.setVisible(! choosing);
+    endButton.setButtonText(entering ? "Back" : s.open ? "Disconnect" : lost ? "Stop" : "Cancel");
+
+    roomEntry.setVisible(entering && shortCodes);
+    connectButton.setVisible(roomEntry.isVisible());
+    roomCode.setVisible(readingOut);
+    roomCode.setText(s.room.isEmpty() ? juce::String("......") : s.room, juce::dontSendNotification);
+    ownCode.setVisible(longCode && s.code.isNotEmpty());
+    if (ownCode.getText() != s.code) ownCode.setText(s.code, false);
+    copyButton.setVisible(ownCode.isVisible() || (readingOut && s.room.isNotEmpty()));
+    copyButton.setButtonText(juce::Time::getMillisecondCounter() < copiedUntil ? "Copied" : "Copy code");
+    pasteButton.setVisible((entering && ! shortCodes) || (longCode && s.hosting && s.code.isNotEmpty()));
+    pasteButton.setButtonText(entering ? "Paste code" : "Paste reply");
+
+    const bool canCapture = s.open || lost;
+    sendButton.setVisible(s.open);
+    liveButton.setVisible(share.canStream && (canCapture || s.live));
+    liveButton.setEnabled(s.live || ! s.recording);
+    liveButton.setButtonText(s.live ? "Stop live" : "Go live");
+    colour(liveButton, s.live ? danger : panel);
+    recordButton.setVisible(share.canStream && (canCapture || s.recording));
+    recordButton.setEnabled(s.recording || ! s.live);
+    const int seconds = (int) s.takeSeconds;
+    recordButton.setButtonText(s.recording ? "Stop and send  " + juce::String(seconds / 60) + ":" + juce::String(seconds % 60).paddedLeft('0', 2)
+                                           : juce::String("Record"));
+    colour(recordButton, s.recording ? danger : panel);
+    listenButton.setVisible(s.open && s.listening);
+
+    const bool transferring = s.open && s.total > 0 && s.done < s.total;
+    progress = transferring ? (double) s.done / (double) s.total : 0.0;
+    bar.setVisible(transferring);
+    transferText.setVisible(transferring);
+    transferText.setText(transferring ? juce::String(s.sending ? "Sending " : "Receiving ") + s.name + "  " + sizeText(s.done) + " of " + sizeText(s.total)
+                                      : juce::String(), juce::dontSendNotification);
+
+    receivedHeading.setVisible(! s.clips.isEmpty());
+    for (size_t n = 0; n < drags.size(); ++n)
+    {
+        const bool used = (int) n < s.clips.size();
+        drags[n].staged = used ? juce::File(s.clips[(int) n]) : juce::File();
+        drags[n].setButtonText(drags[n].staged.getFileName());
+        drags[n].setVisible(used);
+    }
+
+    juce::String message = s.status;
+    auto ink = muted;
+    if (s.hostStalled) { message = s.live ? "Your DAW stopped. They hear nothing." : "Your DAW stopped. Not recording."; ink = danger; }
+    else if (s.liveDropping) { message = "Their connection is too slow for lossless audio; parts are being dropped."; ink = warning; }
+    else if (s.error.isNotEmpty()) { message = s.error; ink = danger; }
+    else if (s.ownOutput) message = "DAW stopped: playing on default output.";
+    if (s.takesWaiting > 0)
+        message << (message.isEmpty() ? "" : "  -  ") << s.takesWaiting << (s.takesWaiting == 1 ? " take waiting to be sent" : " takes waiting to be sent");
+    notice.setText(message, juce::dontSendNotification);
+    notice.setColour(juce::Label::textColourId, ink);
 
     if (s.open && s.offerName.isNotEmpty()) offer.show(s.offerName, s.offerSize);
     else if (s.open && s.liveOffered) offer.showLive();
     else offer.setVisible(false);
 
-    const bool canCapture = s.phase == Phase::connected || (s.phase == Phase::connecting && s.reconnecting);
-    liveButton.setVisible(share.canStream);
-    liveButton.setEnabled(s.live || (canCapture && !s.recording));
-    liveButton.setButtonText(s.live ? "Stop live" : "Go live");
-    liveButton.setColour(juce::TextButton::buttonColourId, s.live ? danger : panel);
-    if (s.liveDropping) status.setText("Their connection is too slow for lossless audio; parts are being dropped.", juce::dontSendNotification);
-    if (s.hostStalled) status.setText(s.live ? "Your DAW stopped. They hear nothing." : "Your DAW stopped. Not recording.",
-                                      juce::dontSendNotification);
-    else if (s.ownOutput && lastError.isEmpty()) status.setText("DAW stopped: playing on default output.", juce::dontSendNotification);
-    recordButton.setVisible(share.canStream);
-    recordButton.setEnabled(s.recording || (canCapture && !s.live));
-    const int seconds = (int) s.takeSeconds;
-    recordButton.setButtonText(s.recording ? "Stop and send  " + juce::String(seconds / 60) + ":" + juce::String(seconds % 60).paddedLeft('0', 2)
-                                           : juce::String("Record"));
-    recordButton.setColour(juce::TextButton::buttonColourId, s.recording ? danger : panel);
-    listenButton.setVisible(s.open && s.listening);
-
-    ipBadge.setVisible(s.peerKnown);
-    const bool linkIPv6 = s.open && s.route.endsWith("IPv6");
-    ipBadge.setText(s.open ? (linkIPv6 ? "Linked over IPv6" : s.peerHasIPv6 ? "Linked over IPv4 (they have IPv6)" : "Linked over IPv4")
-                           : (s.peerHasIPv6 ? "They have IPv6" : "They have no IPv6"), juce::dontSendNotification);
-    ipBadge.setColour(juce::Label::backgroundColourId, linkIPv6 || (!s.open && s.peerHasIPv6) ? juce::Colour(0xff3fb950) : juce::Colour(0xff8b949e));
-
-    progress = s.total > 0 ? (double) s.done / (double) s.total : 0.0;
-    received.setText(s.total > 0 && s.done < s.total
-        ? juce::String(s.sending ? "Sending " : "Receiving ") + s.name + "  " + sizeText(s.done) + " of " + sizeText(s.total)
-        : juce::String(), juce::dontSendNotification);
-
-    if (s.clips != shownClips || s.open != wasOpen)
-    {
-        shownClips = s.clips;
-        wasOpen = s.open;
-        for (size_t n = 0; n < drags.size(); ++n)
-        {
-            const bool used = (int) n < shownClips.size();
-            drags[n].staged = used ? juce::File(shownClips[(int) n]) : juce::File();
-            drags[n].setButtonText(used ? "DRAG TO TRACK: " + drags[n].staged.getFileName() : juce::String());
-            drags[n].setVisible(used);
-        }
-        resized();
-    }
+    resized();
 }
 
 void ShareEditor::timerCallback() { refresh(); }
@@ -356,5 +447,6 @@ void ShareEditor::timerCallback() { refresh(); }
 void ShareEditor::filesDropped(const juce::StringArray& paths, int, int)
 {
     if (!share.snapshot().open) return;
+    share.dismissMessage();
     for (const auto& path : paths) if (juce::File(path).existsAsFile()) share.sendFile(juce::File(path));
 }

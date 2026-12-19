@@ -20,10 +20,10 @@ Then restart your DAW (or rescan plugins) and load **DAW Share**. On Windows you
 
 ## Use
 
-1. One person presses Host: new code and reads out the six-character code.
-2. The other presses Join: type their code, types it and presses Connect.
-3. Both windows then show a direct connection. A code works once and expires after ten minutes.
-4. Either side presses Send file (or drops a file on the window). The other side sees the name, type and size and chooses Accept or Decline; nothing is written before Accept. Accepted files are saved in `~/Music/DAW Share` and appear under a DRAG TO TRACK handle.
+1. One person presses Start a session and reads out the six-character code.
+2. The other presses Join with a code, types it and presses Connect.
+3. Both windows then show Connected. A code works once and expires after ten minutes.
+4. Either side presses Send file (or drops a file on the window). The other side sees the name, type and size and chooses Accept or Decline; nothing is written before Accept. Accepted files are saved in `~/Music/DAW Share` and are listed in the window, from which they can be dragged onto a track.
 
 The code is needed once. If either side quits, disconnects or loses the network, both reconnect from the saved pairing: leave the window open, or press Reconnect later. Each side keeps its own certificate and the other side's description in `pairing.json` in the user application data folder, and only the paired machine can reconnect. A change of public address on both sides requires new codes.
 

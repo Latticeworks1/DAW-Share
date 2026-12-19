@@ -104,7 +104,6 @@ struct Transfer::Receive
     FILE* file = nullptr;
     std::string path, name;
     uint64_t total = 0, done = 0;
-    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
     Sha256 hash;
     bool accepted = false, complete = false;
     ~Receive()
@@ -525,7 +524,7 @@ void Transfer::respond(bool accept)
                 path = saveDirectory + "/" + stem + " (" + std::to_string(n) + ")" + ext;
             receive->file = createFile(fromUtf8(path));
             if (receive->file == nullptr) { problem = "Cannot write " + path; accept = false; receive.reset(); }
-            else { receive->path = path; receive->accepted = true; receive->started = std::chrono::steady_clock::now(); }
+            else { receive->path = path; receive->accepted = true; }
         }
         else receive.reset();
     }
@@ -537,7 +536,6 @@ void Transfer::finishReceive(const std::string& hash)
 {
     std::string path, name;
     bool ok = false;
-    double rate = 0.0;
     {
         std::lock_guard<std::mutex> guard(receiveLock);
         if (!receive || !receive->accepted || receive->file == nullptr) return;
@@ -547,15 +545,9 @@ void Transfer::finishReceive(const std::string& hash)
         receive->complete = ok;
         path = receive->path;
         name = receive->name;
-        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - receive->started).count();
-        rate = seconds > 0 ? (double) receive->total / 1048576.0 / seconds : 0.0;
         receive.reset();
     }
     send(std::string(ok ? "V|" : "X|") + name); // the sender keeps a take until this arrives
-    if (ok)
-    {
-        if (events.received) events.received(path);
-        if (events.status) events.status("Received and verified at " + std::to_string((int) rate) + " MiB/s");
-    }
-    else { fail("Received file failed verification and was discarded."); }
+    if (ok) { if (events.received) events.received(path); }
+    else fail("Received file failed verification and was discarded.");
 }
