@@ -51,6 +51,12 @@ std::unique_ptr<Transfer> ShareProcessor::makeTransfer()
         state.receivedPath = path; state.status = "Received " + juce::File(path).getFileName().toStdString();
     };
     events.error = [this](const std::string& text) { std::lock_guard<std::mutex> guard(lock); state.error = text; };
+    events.offered = [this](const std::string& name, uint64_t size)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        state.offerName = juce::String::fromUTF8(name.c_str()); state.offerSize = size;
+        state.done = 0; state.total = 0; state.error = {};
+    };
     return std::make_unique<Transfer>(events, receiveFolder().getFullPathName().toStdString());
 }
 
@@ -107,6 +113,18 @@ void ShareProcessor::sendFile(const juce::File& file)
     Transfer* active = nullptr;
     { std::lock_guard<std::mutex> guard(lock); active = transfer.get(); }
     if (active != nullptr) active->sendFile(file.getFullPathName().toStdString());
+}
+
+void ShareProcessor::respondToOffer(bool accept)
+{
+    Transfer* active = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        active = transfer.get();
+        state.offerName = {};
+        state.status = accept ? "Receiving" : "Declined";
+    }
+    if (active != nullptr) active->respond(accept);
 }
 
 ShareProcessor::SessionState ShareProcessor::snapshot() const

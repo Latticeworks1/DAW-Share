@@ -30,6 +30,20 @@ private:
         bool dragging = false;
     };
     enum class Mode { none, host, join };
+    // Covers the editor while a file is waiting: preview of name, type and size with Decline and Accept.
+    class OfferPanel final : public juce::Component
+    {
+    public:
+        OfferPanel();
+        void show(const juce::String& fileName, uint64_t size);
+        void paint(juce::Graphics&) override;
+        void resized() override;
+        std::function<void(bool)> onAnswer;
+    private:
+        juce::Rectangle<int> card() const;
+        juce::String name, detail, extension;
+        juce::TextButton decline {"Decline"}, accept {"Accept"};
+    };
     void timerCallback() override;
     void refresh();
     ShareProcessor& share;
@@ -42,6 +56,7 @@ private:
     double progress = 0.0;
     juce::ProgressBar bar {progress};
     DragHandle drag;
+    OfferPanel offer;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String lastError, lastReceived;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareEditor)

@@ -3,10 +3,13 @@
 #include <openssl/evp.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <system_error>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <vector>
@@ -17,6 +20,17 @@ constexpr size_t chunkBytes = 60 * 1024;          // below libdatachannel's defa
 constexpr size_t highWater = 8 * 1024 * 1024;     // sender pauses above this much buffered data
 constexpr size_t lowWater = 2 * 1024 * 1024;      // and resumes when it falls below this
 const char* const codePrefix = "DS1.";
+
+std::filesystem::path fromUtf8(const std::string& path) { return std::filesystem::u8path(path); }
+
+FILE* createFile(const std::filesystem::path& path)
+{
+#ifdef _WIN32
+    return _wfopen(path.c_str(), L"wb");
+#else
+    return std::fopen(path.c_str(), "wb");
+#endif
+}
 
 class Sha256
 {
@@ -86,7 +100,12 @@ struct Transfer::Receive
     uint64_t total = 0, done = 0;
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
     Sha256 hash;
-    ~Receive() { if (file != nullptr) std::fclose(file); }
+    bool accepted = false, complete = false;
+    ~Receive()
+    {
+        if (file != nullptr) std::fclose(file);
+        if (accepted && !complete && !path.empty()) { std::error_code ignored; std::filesystem::remove(fromUtf8(path), ignored); } // never leave a partial file behind
+    }
 };
 
 Transfer::Transfer(Events e, std::string dir) : events(std::move(e)), saveDirectory(std::move(dir)) {}
@@ -112,10 +131,29 @@ bool Transfer::decodeCode(const std::string& code, std::string& sdp)
 
 std::string Transfer::safeFileName(const std::string& wireName)
 {
-    std::string name = wireName.substr(wireName.find_last_of("/\\") == std::string::npos ? 0 : wireName.find_last_of("/\\") + 1);
-    name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == ':'; }), name.end());
-    if (name.empty() || name == "." || name == "..") name = "received-file";
-    return name.substr(0, 200);
+    const auto slash = wireName.find_last_of("/\\");
+    std::string name = slash == std::string::npos ? wireName : wireName.substr(slash + 1);
+    // Control characters and the characters Windows forbids in file names.
+    name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char c) { return c < 32 || std::strchr(":<>\"|?*", c) != nullptr; }), name.end());
+    while (!name.empty() && (name.back() == '.' || name.back() == ' ')) name.pop_back();
+    if (name.empty()) return "received-file";
+
+    std::string stem = name.substr(0, name.find('.'));
+    for (auto& c : stem) c = (char) std::toupper((unsigned char) c);
+    const bool device = stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL"
+        || (stem.size() == 4 && (stem.rfind("COM", 0) == 0 || stem.rfind("LPT", 0) == 0) && stem[3] >= '1' && stem[3] <= '9');
+    if (device) name = "_" + name;
+
+    constexpr size_t limit = 200;
+    if (name.size() > limit)
+    {
+        const auto dot = name.find_last_of('.');
+        const std::string ext = dot != std::string::npos && name.size() - dot <= 16 ? name.substr(dot) : std::string();
+        size_t keep = limit - ext.size();
+        while (keep > 0 && ((unsigned char) name[keep] & 0xc0) == 0x80) --keep; // do not split a UTF-8 character
+        name = name.substr(0, keep) + ext;
+    }
+    return name;
 }
 
 void Transfer::setup(std::function<void(std::string)> codeReady)
@@ -167,22 +205,15 @@ void Transfer::attach(std::shared_ptr<rtc::DataChannel> channel)
     dc->onBufferedAmountLow([this] { drained.notify_all(); });
     dc->onOpen([this] {
         rtc::Candidate local, remote;
-        if (pc->getSelectedCandidatePair(&local, &remote)
-            && (local.type() == rtc::Candidate::Type::Relayed || remote.type() == rtc::Candidate::Type::Relayed))
+        std::string route = "Connected";
+        if (pc->getSelectedCandidatePair(&local, &remote))
         {
-            fail("Connection would use a relay and was refused.");
-            return;
+            route = "Connected directly";
+            const auto address = remote.address();
+            route = "Connected directly";
+            if (address) route += address->find(':') != std::string::npos ? " over IPv6" : " over IPv4";
         }
-        const auto kind = [](rtc::Candidate::Type t) {
-            switch (t) {
-                case rtc::Candidate::Type::Host: return "host";
-                case rtc::Candidate::Type::ServerReflexive: return "srflx";
-                case rtc::Candidate::Type::PeerReflexive: return "prflx";
-                case rtc::Candidate::Type::Relayed: return "relay";
-                case rtc::Candidate::Type::Unknown: return "unknown";
-            }
-        };
-        if (events.status) events.status(std::string("Connected directly (") + kind(local.type()) + " to " + kind(remote.type()) + ")");
+        if (events.status) events.status(route);
     });
     dc->onClosed([this] { drained.notify_all(); });
     dc->onMessage([this](rtc::message_variant data) { onMessage(std::move(data)); });
@@ -199,14 +230,36 @@ void Transfer::fail(const std::string& message)
 void Transfer::sendFile(const std::string& path)
 {
     if (!isOpen()) { fail("Not connected."); return; }
+    if (sending.exchange(true)) { fail("A transfer is already in progress."); return; }
+    // The flag is cleared as the previous sender's last action, so this join returns without waiting for a transfer.
     if (sender.joinable()) sender.join();
     sender = std::thread([this, path] {
-        std::ifstream in(path, std::ios::binary | std::ios::ate);
+        struct ClearFlag { std::atomic<bool>& flag; ~ClearFlag() { flag = false; } } clear {sending};
+        std::ifstream in(fromUtf8(path), std::ios::binary | std::ios::ate);
         if (!in) { fail("Cannot read " + path); return; }
         const uint64_t total = (uint64_t) in.tellg();
         in.seekg(0);
         const std::string name = safeFileName(path);
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            answer = Answer::pending;
+        }
         dc->send("H|" + std::to_string(total) + "|" + name);
+        if (events.status) events.status("Waiting for them to accept " + name);
+        {
+            std::unique_lock<std::mutex> guard(lock);
+            while (answer == Answer::pending && !closing && dc->isOpen())
+                drained.wait_for(guard, std::chrono::milliseconds(200));
+            if (answer != Answer::accepted)
+            {
+                const bool declined = answer == Answer::declined;
+                guard.unlock();
+                if (declined) { if (events.status) events.status("They declined " + name); }
+                else if (!closing) fail("Connection lost before they answered.");
+                return;
+            }
+        }
+        if (events.status) events.status("Sending " + name);
 
         Sha256 hash;
         std::vector<char> buffer(chunkBytes);
@@ -227,6 +280,7 @@ void Transfer::sendFile(const std::string& path)
             if (events.progress) events.progress(true, sent, total, name);
         }
         dc->send("E|" + hash.finish());
+        if (events.status) events.status("Sent " + name);
     });
 }
 
@@ -235,50 +289,102 @@ void Transfer::onMessage(rtc::message_variant data)
     if (std::holds_alternative<std::string>(data))
     {
         const auto& text = std::get<std::string>(data);
-        if (text.rfind("H|", 0) == 0)
+        if (text == "A" || text == "R")
+        {
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                answer = text == "A" ? Answer::accepted : Answer::declined;
+            }
+            drained.notify_all();
+        }
+        else if (text.rfind("H|", 0) == 0)
         {
             const auto bar = text.find('|', 2);
             if (bar == std::string::npos) { fail("Malformed header."); return; }
-            receive = std::make_unique<Receive>();
-            receive->total = std::stoull(text.substr(2, bar - 2));
-            receive->name = safeFileName(text.substr(bar + 1));
-            std::string path = saveDirectory + "/" + receive->name;
-            for (int n = 1; std::ifstream(path).good(); ++n)
+            const std::string sizeField = text.substr(2, bar - 2);
+            uint64_t total = 0;
+            const auto parsed = std::from_chars(sizeField.data(), sizeField.data() + sizeField.size(), total);
+            if (parsed.ec != std::errc() || parsed.ptr != sizeField.data() + sizeField.size()) { fail("Malformed header."); return; }
+            const std::string name = safeFileName(text.substr(bar + 1));
             {
-                const auto dot = receive->name.find_last_of('.');
-                const auto stem = dot == std::string::npos ? receive->name : receive->name.substr(0, dot);
-                const auto ext = dot == std::string::npos ? std::string() : receive->name.substr(dot);
-                path = saveDirectory + "/" + stem + " (" + std::to_string(n) + ")" + ext;
+                std::lock_guard<std::mutex> guard(receiveLock);
+                receive = std::make_unique<Receive>();
+                receive->total = total;
+                receive->name = name;
             }
-            receive->path = path;
-            receive->file = std::fopen(path.c_str(), "wb");
-            if (receive->file == nullptr) { fail("Cannot write " + path); receive.reset(); }
+            if (events.offered) events.offered(name, total);
+            else respond(false);
         }
-        else if (text.rfind("E|", 0) == 0 && receive)
+        else if (text.rfind("E|", 0) == 0)
             finishReceive(text.substr(2));
         return;
     }
-    if (!receive || receive->file == nullptr) return;
+
     const auto& bytes = std::get<rtc::binary>(data);
-    if (std::fwrite(bytes.data(), 1, bytes.size(), receive->file) != bytes.size()) { fail("Disk write failed."); receive.reset(); return; }
-    receive->hash.add(bytes.data(), bytes.size());
-    receive->done += bytes.size();
-    if (events.progress) events.progress(false, receive->done, receive->total, receive->name);
+    std::string problem, name;
+    uint64_t done = 0, total = 0;
+    {
+        std::lock_guard<std::mutex> guard(receiveLock);
+        if (!receive || !receive->accepted || receive->file == nullptr) return; // unaccepted data is dropped
+        if (bytes.size() > receive->total - receive->done) problem = "The sender sent more than it announced; the file was discarded.";
+        else if (std::fwrite(bytes.data(), 1, bytes.size(), receive->file) != bytes.size()) problem = "Disk write failed.";
+        if (!problem.empty()) receive.reset();
+        else
+        {
+            receive->hash.add(bytes.data(), bytes.size());
+            receive->done += bytes.size();
+            done = receive->done; total = receive->total; name = receive->name;
+        }
+    }
+    if (!problem.empty()) { fail(problem); return; }
+    if (events.progress) events.progress(false, done, total, name);
+}
+
+void Transfer::respond(bool accept)
+{
+    std::string problem;
+    {
+        std::lock_guard<std::mutex> guard(receiveLock);
+        if (!receive || receive->accepted) return;
+        if (accept)
+        {
+            std::string path = saveDirectory + "/" + receive->name;
+            const auto dot = receive->name.find_last_of('.');
+            const auto stem = dot == std::string::npos ? receive->name : receive->name.substr(0, dot);
+            const auto ext = dot == std::string::npos ? std::string() : receive->name.substr(dot);
+            for (int n = 1; std::ifstream(fromUtf8(path)).good(); ++n)
+                path = saveDirectory + "/" + stem + " (" + std::to_string(n) + ")" + ext;
+            receive->file = createFile(fromUtf8(path));
+            if (receive->file == nullptr) { problem = "Cannot write " + path; accept = false; receive.reset(); }
+            else { receive->path = path; receive->accepted = true; receive->started = std::chrono::steady_clock::now(); }
+        }
+        else receive.reset();
+    }
+    if (dc && dc->isOpen()) dc->send(std::string(accept ? "A" : "R"));
+    if (!problem.empty()) fail(problem);
 }
 
 void Transfer::finishReceive(const std::string& hash)
 {
-    std::fclose(receive->file);
-    receive->file = nullptr;
-    const bool ok = receive->done == receive->total && receive->hash.finish() == hash;
-    const auto path = receive->path;
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - receive->started).count();
-    const double rate = seconds > 0 ? (double) receive->total / 1048576.0 / seconds : 0.0;
-    receive.reset();
+    std::string path;
+    bool ok = false;
+    double rate = 0.0;
+    {
+        std::lock_guard<std::mutex> guard(receiveLock);
+        if (!receive || !receive->accepted || receive->file == nullptr) return;
+        const bool closed = std::fclose(receive->file) == 0;
+        receive->file = nullptr;
+        ok = closed && receive->done == receive->total && receive->hash.finish() == hash;
+        receive->complete = ok;
+        path = receive->path;
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - receive->started).count();
+        rate = seconds > 0 ? (double) receive->total / 1048576.0 / seconds : 0.0;
+        receive.reset();
+    }
     if (ok)
     {
         if (events.received) events.received(path);
         if (events.status) events.status("Received and verified at " + std::to_string((int) rate) + " MiB/s");
     }
-    else { std::remove(path.c_str()); fail("Received file failed verification and was discarded."); }
+    else { fail("Received file failed verification and was discarded."); }
 }

@@ -31,5 +31,13 @@ STAGE="$DIST_DIR/DAW-Share-${VERSION}"
 mkdir -p "$STAGE"
 cp -R "$ARTEFACTS/VST3/DAW Share.vst3" "$ARTEFACTS/AU/DAW Share.component" "$ARTEFACTS/Standalone/DAW Share.app" "$STAGE/"
 cp README.md "$STAGE/"
-(cd "$DIST_DIR" && ditto -c -k --keepParent "DAW-Share-${VERSION}" "DAW-Share-macos-${ARCH}.zip")
-echo "Packaged: $DIST_DIR/DAW-Share-macos-${ARCH}.zip (ad-hoc signed, not notarized)"
+(cd "$DIST_DIR" && ditto -c -k --keepParent "DAW-Share-${VERSION}" "DAW-Share-macOS-${ARCH}.zip")
+
+PKG_ROOT="$BUILD_DIR/pkg-root"
+rm -rf "$PKG_ROOT"
+mkdir -p "$PKG_ROOT/Library/Audio/Plug-Ins/VST3" "$PKG_ROOT/Library/Audio/Plug-Ins/Components" "$PKG_ROOT/Applications"
+cp -R "$STAGE/DAW Share.vst3" "$PKG_ROOT/Library/Audio/Plug-Ins/VST3/"
+cp -R "$STAGE/DAW Share.component" "$PKG_ROOT/Library/Audio/Plug-Ins/Components/"
+cp -R "$STAGE/DAW Share.app" "$PKG_ROOT/Applications/"
+pkgbuild --root "$PKG_ROOT" --identifier audio.local.daw-share.pkg --version "$VERSION" --install-location / "$DIST_DIR/DAW-Share-macOS-${ARCH}.pkg"
+echo "Packaged: DAW-Share-macOS-${ARCH}.zip and .pkg in $DIST_DIR (ad-hoc signed, not notarized)"

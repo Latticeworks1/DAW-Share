@@ -7,7 +7,7 @@ class ShareApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DAW Share"; }
-    const juce::String getApplicationVersion() override { return "0.1.0"; }
+    const juce::String getApplicationVersion() override { return JucePlugin_VersionString; }
     bool moreThanOneInstanceAllowed() override { return true; }
     void initialise(const juce::String&) override { window = std::make_unique<Window>(); }
     void shutdown() override { window.reset(); }

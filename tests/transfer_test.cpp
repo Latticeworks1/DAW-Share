@@ -44,6 +44,10 @@ int main(int argc, char** argv)
     CHECK(Transfer::safeFileName("../../etc/passwd") == "passwd");
     CHECK(Transfer::safeFileName("C:\\x\\kick.wav") == "kick.wav");
     CHECK(Transfer::safeFileName("..") == "received-file");
+    CHECK(Transfer::safeFileName("what?*<.wav") == "what.wav");
+    CHECK(Transfer::safeFileName("con.wav") == "_con.wav");
+    const auto longName = Transfer::safeFileName(std::string(300, 'a') + ".wav");
+    CHECK(longName.size() == 200 && longName.substr(196) == ".wav");
     std::string sdp;
     CHECK(!Transfer::decodeCode("garbage", sdp));
     CHECK(Transfer::decodeCode(Transfer::encodeCode("v=0\r\nabc"), sdp) && sdp == "v=0\r\nabc");
@@ -52,7 +56,7 @@ int main(int argc, char** argv)
     fs::remove_all(root);
     fs::create_directories(root / "in");
     fs::create_directories(root / "out");
-    const fs::path source = root / "in" / "stem 01.wav";
+    const fs::path source = root / "in" / fs::u8path("stem \xc3\xa9 01.wav");
     {
         std::ofstream f(source, std::ios::binary);
         std::mt19937_64 rng(7);
@@ -65,13 +69,25 @@ int main(int argc, char** argv)
     }
 
     std::promise<std::string> offer, answer, received;
-    Transfer host({[](const std::string& s) { std::cout << "host: " << s << "\n"; }, nullptr, nullptr,
-                   [](const std::string& e) { std::cerr << "host error: " << e << "\n"; }},
+    std::promise<uint64_t> asked;
+    std::atomic<int> busy {0}, offers {0};
+    std::atomic<bool> declined {false};
+    Transfer host({[&](const std::string& s) { std::cout << "host: " << s << "\n"; if (s.find("They declined") == 0) declined = true; }, nullptr, nullptr,
+                   [&](const std::string& e)
+                   {
+                       if (e == "A transfer is already in progress.") ++busy;
+                       else std::cerr << "host error: " << e << "\n";
+                   }, nullptr},
                   (root / "unused").string());
     Transfer guest({[](const std::string& s) { std::cout << "guest: " << s << "\n"; }, nullptr,
                     [&](const std::string& path) { received.set_value(path); },
-                    [](const std::string& e) { std::cerr << "guest error: " << e << "\n"; }},
-                   (root / "out").string());
+                    [](const std::string& e) { std::cerr << "guest error: " << e << "\n"; },
+                    [&](const std::string& name, uint64_t size)
+                    {
+                        CHECK(name == "stem \xc3\xa9 01.wav");
+                        if (++offers == 2) asked.set_value(size);
+                    }},
+                   (root / "out").u8string());
 
     host.createOffer([&](std::string code) { offer.set_value(code); });
     auto offerFuture = offer.get_future();
@@ -89,8 +105,27 @@ int main(int argc, char** argv)
     for (int i = 0; i < 300 && !(host.isOpen() && guest.isOpen()); ++i) std::this_thread::sleep_for(100ms);
     CHECK(host.isOpen() && guest.isOpen());
 
+    // First offer is declined: the sender is told and nothing is written.
+    host.sendFile(source.u8string());
+    for (int i = 0; i < 100 && offers.load() < 1; ++i) std::this_thread::sleep_for(100ms);
+    CHECK(offers.load() == 1);
+    guest.respond(false);
+    for (int i = 0; i < 100 && !declined; ++i) std::this_thread::sleep_for(100ms);
+    CHECK(declined);
+    CHECK(fs::is_empty(root / "out"));
+    std::this_thread::sleep_for(200ms);
+
     const auto begin = std::chrono::steady_clock::now();
-    host.sendFile(source.string());
+    host.sendFile(source.u8string());
+    // The first transfer is still streaming, so this second request must be refused without disturbing it.
+    host.sendFile(source.u8string());
+    CHECK(busy.load() == 1);
+    auto askedFuture = asked.get_future();
+    CHECK(askedFuture.wait_for(10s) == std::future_status::ready);
+    CHECK(askedFuture.get() == fs::file_size(source));
+    std::this_thread::sleep_for(500ms);
+    CHECK(fs::is_empty(root / "out")); // nothing is written before acceptance
+    guest.respond(true);
     auto receivedFuture = received.get_future();
     const bool arrived = receivedFuture.wait_for(600s) == std::future_status::ready;
     CHECK(arrived);
@@ -98,10 +133,10 @@ int main(int argc, char** argv)
     {
         const auto path = receivedFuture.get();
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-        std::cout << "received " << path << " in " << seconds << " s, " << (double) megabytes / seconds << " MiB/s\n";
-        CHECK(fs::file_size(path) == fs::file_size(source));
-        CHECK(fileHash(path) == fileHash(source));
-        CHECK(fs::path(path).filename() == "stem 01.wav");
+        std::cout << "received the file in " << seconds << " s, " << (double) megabytes / seconds << " MiB/s\n";
+        CHECK(fs::file_size(fs::u8path(path)) == fs::file_size(source));
+        CHECK(fileHash(fs::u8path(path)) == fileHash(source));
+        CHECK(fs::u8path(path).filename() == source.filename());
     }
     fs::remove_all(root);
     std::cout << (failures == 0 ? "transfer test passed\n" : "transfer test FAILED\n");

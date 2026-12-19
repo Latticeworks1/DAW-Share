@@ -11,6 +11,8 @@ public:
         juce::String status, code, error, name, receivedPath;
         bool open = false, sending = false;
         uint64_t done = 0, total = 0;
+        juce::String offerName; // non-empty while a file is waiting to be accepted
+        uint64_t offerSize = 0;
     };
 
     ShareProcessor();
@@ -38,6 +40,7 @@ public:
     void startJoin(const juce::String& offerCode);
     void applyReply(const juce::String& answerCode);
     void sendFile(const juce::File&);
+    void respondToOffer(bool accept);
     void endSession();
     SessionState snapshot() const;
     static juce::File receiveFolder();

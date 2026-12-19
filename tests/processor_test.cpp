@@ -42,6 +42,24 @@ int main()
     CHECK(waitFor([&] { return host.snapshot().open && guest.snapshot().open; }, 30));
 
     host.sendFile(source);
+    CHECK(waitFor([&] { return guest.snapshot().offerName.isNotEmpty(); }, 10));
+    CHECK(guest.snapshot().offerName == "bass loop.wav");
+    CHECK(guest.snapshot().offerSize == (uint64_t) source.getSize());
+    CHECK(guest.snapshot().receivedPath.isEmpty());
+
+    // Optional picture of the real prompt: DAW_SHARE_SNAPSHOT=/path/to.png
+    const auto snapshotPath = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT", {});
+    if (snapshotPath.isNotEmpty())
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> editor(guest.createEditor());
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(500);
+        const auto image = editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f);
+        juce::File file(snapshotPath);
+        file.deleteFile();
+        juce::FileOutputStream out(file);
+        CHECK(juce::PNGImageFormat().writeImageToStream(image, out));
+    }
+    guest.respondToOffer(true);
     CHECK(waitFor([&] { return guest.snapshot().receivedPath.isNotEmpty(); }, 60));
     const juce::File received(guest.snapshot().receivedPath);
     CHECK(received.existsAsFile());

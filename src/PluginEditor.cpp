@@ -7,8 +7,86 @@ const juce::Colour background(0xff0d1117), panel(0xff161b22), text(0xffe6edf3), 
 juce::String sizeText(uint64_t bytes)
 {
     return bytes >= (1ull << 30) ? juce::String((double) bytes / (1 << 30), 2) + " GiB"
-                                 : juce::String((double) bytes / (1 << 20), 1) + " MiB";
+         : bytes >= (1ull << 20) ? juce::String((double) bytes / (1 << 20), 1) + " MiB"
+         : bytes >= (1ull << 10) ? juce::String((double) bytes / (1 << 10), 1) + " KiB"
+                                 : juce::String((juce::int64) bytes) + " bytes";
 }
+
+// Named from the extension only; the content is not inspected.
+juce::String typeText(const juce::String& extension)
+{
+    const auto ext = extension.toLowerCase();
+    const auto is = [&](const char* list) { return juce::StringArray::fromTokens(list, " ", "").contains(ext); };
+    if (is("wav aif aiff flac mp3 m4a ogg caf")) return ext.toUpperCase() + " audio";
+    if (is("mid midi")) return "MIDI file";
+    if (is("fxp fxb vstpreset aupreset adg adv fst nmsv")) return "Preset";
+    if (is("als flp logicx ptx cpr rpp band")) return "DAW project";
+    if (is("zip rar 7z tar gz")) return "Archive";
+    if (is("png jpg jpeg gif heic")) return "Image";
+    if (is("mp4 mov m4v")) return "Video";
+    if (is("app exe msi dmg pkg sh command bat ps1 scr js vbs jar")) return "Program or script (can run code)";
+    return ext.isEmpty() ? juce::String("Unknown type") : ext.toUpperCase() + " file";
+}
+}
+
+ShareEditor::OfferPanel::OfferPanel()
+{
+    for (auto* button : {&decline, &accept})
+    {
+        addAndMakeVisible(*button);
+        button->setColour(juce::TextButton::textColourOffId, text);
+    }
+    decline.setColour(juce::TextButton::buttonColourId, background);
+    accept.setColour(juce::TextButton::buttonColourId, accent);
+    accept.setColour(juce::TextButton::textColourOffId, background);
+    decline.onClick = [this] { if (onAnswer) onAnswer(false); };
+    accept.onClick = [this] { if (onAnswer) onAnswer(true); };
+}
+
+void ShareEditor::OfferPanel::show(const juce::String& fileName, uint64_t size)
+{
+    name = fileName;
+    extension = fileName.fromLastOccurrenceOf(".", false, false);
+    if (extension == fileName) extension = {};
+    detail = typeText(extension) + "  -  " + sizeText(size);
+    setVisible(true);
+    toFront(false);
+    repaint();
+}
+
+juce::Rectangle<int> ShareEditor::OfferPanel::card() const { return getLocalBounds().withSizeKeepingCentre(360, 290); }
+
+void ShareEditor::OfferPanel::paint(juce::Graphics& g)
+{
+    g.fillAll(juce::Colours::black.withAlpha(0.65f));
+    auto area = card();
+    g.setColour(panel);
+    g.fillRoundedRectangle(area.toFloat(), 16.0f);
+    area.reduce(20, 18);
+    g.setColour(text);
+    g.setFont(juce::Font(juce::FontOptions(15.0f)));
+    g.drawText("Someone wants to send you a file", area.removeFromTop(22), juce::Justification::centred);
+    area.removeFromTop(14);
+    const auto icon = area.removeFromTop(92).withSizeKeepingCentre(74, 92).toFloat();
+    g.setColour(text);
+    g.fillRoundedRectangle(icon, 8.0f);
+    g.setColour(background);
+    g.setFont(juce::Font(juce::FontOptions(18.0f, juce::Font::bold)));
+    g.drawFittedText(extension.isEmpty() ? "?" : extension.toUpperCase(), icon.toNearestInt().reduced(6), juce::Justification::centred, 1);
+    area.removeFromTop(10);
+    g.setColour(text);
+    g.setFont(juce::Font(juce::FontOptions(17.0f, juce::Font::bold)));
+    g.drawFittedText(name, area.removeFromTop(44), juce::Justification::centred, 2);
+    g.setFont(juce::Font(juce::FontOptions(14.0f)));
+    g.setColour(text.withAlpha(0.7f));
+    g.drawText(detail, area.removeFromTop(20), juce::Justification::centred);
+}
+
+void ShareEditor::OfferPanel::resized()
+{
+    auto row = card().reduced(20, 18).removeFromBottom(36);
+    decline.setBounds(row.removeFromLeft(row.getWidth() / 2 - 6));
+    accept.setBounds(row.withTrimmedLeft(12));
 }
 
 ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), share(owner)
@@ -59,6 +137,8 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
             });
     };
     drag.setWantsKeyboardFocus(true);
+    addChildComponent(offer);
+    offer.onAnswer = [this](bool accepted) { offer.setVisible(false); share.respondToOffer(accepted); };
     setResizable(true, true);
     setResizeLimits(560, 420, 1200, 900);
     setSize(640, 480);
@@ -72,6 +152,7 @@ void ShareEditor::paint(juce::Graphics& g) { g.fillAll(background); }
 
 void ShareEditor::resized()
 {
+    offer.setBounds(getLocalBounds());
     auto area = getLocalBounds().reduced(12);
     auto row = area.removeFromTop(32);
     hostButton.setBounds(row.removeFromLeft(190));
@@ -126,6 +207,9 @@ void ShareEditor::refresh()
         status.setText(s.open && s.status.isEmpty() ? "Connected directly" : s.status, juce::dontSendNotification);
         status.setColour(juce::Label::textColourId, text);
     }
+
+    if (s.open && s.offerName.isNotEmpty()) offer.show(s.offerName, s.offerSize);
+    else offer.setVisible(false);
 
     progress = s.total > 0 ? (double) s.done / (double) s.total : 0.0;
     received.setText(s.total > 0 && s.done < s.total
