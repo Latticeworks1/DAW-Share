@@ -244,7 +244,7 @@ void Transfer::acceptOffer(const std::string& offerCode, std::function<void(std:
         setup(std::move(codeReady));
         pc->onDataChannel([this](std::shared_ptr<rtc::DataChannel> channel) {
             if (channel->label() == "audio") attachAudio(channel);
-            else attach(channel);
+            else if (channel->label() == "files") attach(channel); // newer versions may open more channels
         });
         pc->setRemoteDescription(rtc::Description(sdp, rtc::Description::Type::Offer));
         pc->setLocalDescription(rtc::Description::Type::Answer, credentials(identity));
