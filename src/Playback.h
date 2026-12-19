@@ -16,7 +16,7 @@ class Incoming
 {
 public:
     live::Player player;     // the preview of a take
-    live::LivePlayer stream; // lossless live audio
+    live::Timeline stream;   // live audio: the preview, replaced by the uncompressed frames as they arrive
 
     // DAW audio thread.
     void fromHost(juce::AudioBuffer<float>& buffer, double rate)

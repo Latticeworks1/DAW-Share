@@ -138,7 +138,7 @@ private:
     juce::int64 nextAttempt = 0, lastPing = 0, tryingSince = 0; // guarded by lock
 
     live::Capture capture;
-    live::PreviewDecoder preview {incoming.player};
+    live::PreviewDecoder preview {incoming.player, incoming.stream};
     std::unique_ptr<playback::Output> output; // message thread
     juce::uint32 retryOutputAt = 0;             // message thread
     std::atomic<bool> streaming {false}; // what is captured goes out live and is not written to a take

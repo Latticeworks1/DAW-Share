@@ -102,6 +102,13 @@ if(BUILD_TESTING)
     target_link_libraries(TransferTest PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto)
     add_test(NAME transfer COMMAND TransferTest 64)
 
+    juce_add_console_app(TimelineTest PRODUCT_NAME "Timeline Test")
+    target_sources(TimelineTest PRIVATE tests/timeline_test.cpp)
+    target_include_directories(TimelineTest PRIVATE src)
+    target_compile_definitions(TimelineTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(TimelineTest PRIVATE Opus::opus juce::juce_audio_utils juce::juce_recommended_config_flags)
+    add_test(NAME timeline COMMAND TimelineTest)
+
     juce_add_console_app(ProcessorTest PRODUCT_NAME "Processor Test")
     target_sources(ProcessorTest PRIVATE tests/processor_test.cpp src/PluginProcessor.cpp src/PluginEditor.cpp src/Transfer.cpp)
     target_include_directories(ProcessorTest PRIVATE src)

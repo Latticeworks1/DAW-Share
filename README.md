@@ -29,7 +29,7 @@ The code is needed once. If either side quits, disconnects or loses the network,
 
 ## Go live
 
-Put the plugin last on the master bus and press Go live. The other person accepts once and then hears your output until you press Stop live, with no time limit and no file written. The audio is uncompressed 32-bit float stereo at your project's sample rate, about 3.1 Mbit/s at 48 kHz, on a channel that resends lost packets. When both sides run at the same sample rate the samples arrive unaltered; otherwise they are resampled with a windowed sinc. Playback runs half a second or more behind. If the connection cannot carry the stream, the sender's window says that audio is being dropped. Both people need 0.5.0 or later.
+Put the plugin last on the master bus and press Go live. The other person accepts once and then hears your output until you press Stop live, with no time limit and no file written. The audio is uncompressed 32-bit float stereo at your project's sample rate, about 3.1 Mbit/s at 48 kHz, on a channel that resends lost packets. When both sides run at the same sample rate the samples arrive unaltered; otherwise they are resampled with a windowed sinc. A 96 kbit/s preview travels alongside, and the listener plays it wherever the uncompressed audio has not arrived in time, so a slow moment lowers the quality and the sound continues. Playback starts a quarter of a second behind, lengthens the delay up to one second if it runs short, and corrects it during quiet passages. On a slow connection the sender's window says that parts play at preview quality. Both people need a version with this preview; an earlier one does not receive live audio from it, or send live audio to it.
 
 ## Record and send
 
@@ -62,7 +62,7 @@ Without the two source-directory options CMake fetches the pinned releases. On m
 - `src/Transfer.*`: connection setup after libdatachannel's copy-paste example, pasted-code encoding, chunked sending with backpressure, incremental SHA-256, receiving to disk.
 - `src/PluginProcessor.*`: audio passthrough, plus ownership of the connection so a transfer survives the host closing and reopening the editor. Network and disk work never run in `processBlock`.
 - `src/PluginEditor.*`: native interface (no web view).
-- `src/Live.h`: capture, take recording and the Opus preview.
+- `src/Live.h`: capture, take recording, the Opus preview and the listener's timeline.
 - `src/Playback.h`: playback of incoming audio while the DAW is not calling the plugin.
 - `src/Pairing.h`: the saved identity and descriptions used to reconnect.
 - `tests/transfer_test.cpp`: two peers in one process exchange codes and move a generated file; pass a size in MiB as the first argument.

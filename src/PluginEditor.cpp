@@ -427,7 +427,7 @@ void ShareEditor::refresh()
     juce::String message = s.status;
     auto ink = muted;
     if (s.hostStalled) { message = s.live ? "Your DAW stopped. They hear nothing." : "Your DAW stopped. Not recording."; ink = danger; }
-    else if (s.liveDropping) { message = "Their connection is too slow for lossless audio; parts are being dropped."; ink = warning; }
+    else if (s.liveDropping) { message = "Their connection is slow; parts play at preview quality."; ink = warning; }
     else if (s.error.isNotEmpty()) { message = s.error; ink = danger; }
     else if (s.ownOutput) message = "DAW stopped: playing on default output.";
     if (s.takesWaiting > 0)

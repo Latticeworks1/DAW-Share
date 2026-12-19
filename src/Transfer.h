@@ -63,9 +63,11 @@ public:
     void startLive();
     void respondLive(bool accept);
     void sendAudio(const std::byte* data, size_t size);
-    // Live audio travels uncompressed on a third channel that is reliable and ordered. False means the block was not
-    // sent because the channel is missing or more than maxBacklog bytes are still waiting.
-    bool sendLive(const std::byte* data, size_t size, size_t maxBacklog);
+    // Live audio travels uncompressed on a third channel that is reliable and ordered. The receiver reports how much
+    // has arrived. False means the block was not sent: the channel is missing, or what is in flight already exceeds
+    // window seconds plus one round trip at bytesPerSecond. This keeps the queue short, so the preview that shares the
+    // connection is not held up behind it.
+    bool sendLive(const std::byte* data, size_t size, double bytesPerSecond, double window);
     bool sendClip(const std::string& path); // false if it could not be started
     bool isSending() const { return sending; }
 
@@ -109,6 +111,7 @@ private:
     std::mutex lock;
     std::condition_variable drained;
     std::thread sender;
+    std::atomic<uint64_t> liveSent {0}, liveAcked {0}, liveReceived {0};
     std::atomic<bool> closing {false};
     std::atomic<bool> sending {false};
 

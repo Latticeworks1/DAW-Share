@@ -515,6 +515,8 @@ void ShareProcessor::recordLoop()
 {
     live::TakeRecorder take(receiveFolder().getChildFile("My takes"));
     live::PreviewEncoder encoder;
+    // Frames captured so far, at the sender's rate. It only advances, so a later stream never reuses a position.
+    uint64_t position = 1u << 20, takePosition = 0;
     std::vector<float> frames((size_t) live::blockFrames * 2);
     std::vector<std::byte> packet;
     juce::int64 droppedAt = 0;
@@ -544,12 +546,17 @@ void ShareProcessor::recordLoop()
             const int count = capture.pop(frames.data(), live::blockFrames);
             if (streaming)
             {
+                const auto at = position;
+                position += (uint64_t) count;
                 if (!listening || !current) continue;
                 const auto wireRate = (uint32_t) std::llround(rate);
-                packet.resize(live::headerBytes + (size_t) count * 2 * sizeof(float));
-                std::memcpy(packet.data(), &wireRate, live::headerBytes);
-                std::memcpy(packet.data() + live::headerBytes, frames.data(), packet.size() - live::headerBytes);
-                if (!current->sendLive(packet.data(), packet.size(), (size_t) (rate * 2 * sizeof(float) * live::liveBacklogSeconds)))
+                encoder.push(frames.data(), count, rate, at, wireRate,
+                             [&](const std::byte* data, size_t size) { current->sendAudio(data, size); });
+                packet.resize(live::liveHeaderBytes + (size_t) count * 2 * sizeof(float));
+                std::memcpy(packet.data(), &wireRate, 4);
+                std::memcpy(packet.data() + 4, &at, 8);
+                std::memcpy(packet.data() + live::liveHeaderBytes, frames.data(), packet.size() - live::liveHeaderBytes);
+                if (!current->sendLive(packet.data(), packet.size(), rate * 2 * sizeof(float), live::liveWindowSeconds))
                     droppedAt = now();
                 continue;
             }
@@ -562,7 +569,9 @@ void ShareProcessor::recordLoop()
                 break;
             }
             if (on && listening && current)
-                encoder.push(frames.data(), count, rate, [&](const std::byte* data, size_t size) { current->sendAudio(data, size); });
+                encoder.push(frames.data(), count, rate, takePosition, 0,
+                             [&](const std::byte* data, size_t size) { current->sendAudio(data, size); });
+            takePosition += (uint64_t) count;
         }
         if (streaming)
         {
@@ -571,6 +580,7 @@ void ShareProcessor::recordLoop()
             if (!on && capture.ready() == 0 && !capture.active)
             {
                 streaming = false;
+                encoder.reset();
                 state.live = state.liveDropping = false;
                 state.status = "Live ended";
             }

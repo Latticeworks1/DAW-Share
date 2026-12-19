@@ -189,6 +189,9 @@ int main()
         stream(150, true);
         stream(100, false);
         CHECK(lossless()); // including peaks above full scale
+        // The preview travelled with it, and on a connection that keeps up almost none of it was needed.
+        CHECK(guest.incoming.stream.previewFramesArrived() > 48000);
+        CHECK(guest.incoming.stream.previewFramesPlayed() < 4800);
         CHECK(!host.snapshot().liveDropping);
         CHECK(outputsOpen == 0);
 
