@@ -25,6 +25,12 @@ xattr -cr "DAW Share.app" "DAW Share.vst3" "DAW Share.component"
 2. The other presses Join, types the code and presses Connect. Both windows then show a direct connection.
 3. Either side presses Send file (or drops a file on the window). The other side sees the name, type and size and chooses Accept or Decline; nothing is written before Accept. The type is read from the file extension. Accepted files are saved in `~/Music/DAW Share` and appear under a DRAG TO TRACK handle.
 
+## Live
+
+Put the plugin on the master bus (or on the one track you want heard) and press Go live. The other person accepts once, then hears the stream mixed into their own plugin output; the standalone app plays it through the default output. What you stream is also cut into 24-bit WAV clips at two seconds of silence, or when you stop, and each clip arrives on their side ready to drag into a track. Your copies are kept in `~/Music/DAW Share/My clips`.
+
+The live audio is 16-bit stereo, about 1.5 Mbit/s, on a channel that does not resend lost packets; the clips travel over the reliable file channel. The stream is for listening: the delay (100 ms of buffering plus the network) is too long for playing together. The standalone app can listen but cannot stream. Both people need 0.5.0.
+
 A small indicator shows whether the other side offered an IPv6 address and which family the link uses. A code works once and expires after ten minutes. The code server in `server/` only swaps the two connection descriptions, which include both public IP addresses, and keeps them in memory; files never pass through it. The connection is encrypted by DTLS, each file is verified with SHA-256, data beyond the announced size is rejected, and file names from the wire are reduced to a plain name. If the server cannot be reached, the host window shows the long code instead; the joining side needs the server unless the build has it disabled. Build with `-DDAW_SHARE_SERVER=` to use only those.
 
 If a direct path cannot be found (for example both peers sit behind symmetric NAT) the window reports that the peer is unreachable. No relay is configured. IPv6 is used when both machines have it, and the status line shows which family the connection took.

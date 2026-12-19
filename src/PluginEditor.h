@@ -29,39 +29,40 @@ private:
     private:
         bool dragging = false;
     };
-    enum class Mode { none, host, join };
     // Covers the editor while a file is waiting: preview of name, type and size with Decline and Accept.
     class OfferPanel final : public juce::Component
     {
     public:
         OfferPanel();
         void show(const juce::String& fileName, uint64_t size);
+        void showLive();
+        bool forLive = false;
         void paint(juce::Graphics&) override;
         void resized() override;
         std::function<void(bool)> onAnswer;
     private:
         juce::Rectangle<int> card() const;
-        juce::String name, detail, extension;
+        juce::String title, name, detail, extension;
         juce::TextButton decline {"Decline"}, accept {"Accept"};
     };
     void timerCallback() override;
     void refresh();
     ShareProcessor& share;
-    Mode mode = Mode::none;
-    juce::TextButton hostButton {"Host: create a code"}, joinButton {"Join: paste their code"}, resetButton {"Reset"};
+    bool joining = false; // Join was pressed and no code has been pasted yet
+    juce::TextButton hostButton {"Host: new code"}, joinButton {"Join: paste code"}, reconnectButton {"Reconnect"}, resetButton {"Disconnect"};
     juce::Label step, status, received;
     juce::TextEditor ownCode;
     juce::TextButton copyButton {"Copy code"}, pasteButton {"Paste reply code"};
     juce::TextButton sendButton {"Send file..."};
-    juce::Label roomCode, ipBadge;
-    juce::TextEditor roomEntry;
-    juce::TextButton connectButton {"Connect"};
-    const bool shortCodes = Rendezvous::server().isNotEmpty();
+    juce::Label ipBadge;
     double progress = 0.0;
     juce::ProgressBar bar {progress};
-    DragHandle drag;
+    std::array<DragHandle, 6> drags; // newest received files first
+    juce::TextButton recordButton {"Record"}, listenButton {"Stop listening"};
+    bool wasOpen = false;
+    juce::StringArray shownClips;
     OfferPanel offer;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::String lastError, lastReceived;
+    juce::String lastError;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareEditor)
 };

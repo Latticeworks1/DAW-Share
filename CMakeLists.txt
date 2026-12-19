@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
-project(DawShare VERSION 0.4.0 LANGUAGES C CXX)
+project(DawShare VERSION 0.5.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(JUCE_SOURCE_DIR "" CACHE PATH "Existing JUCE 8.0.15 checkout (optional)")
 set(LIBDATACHANNEL_SOURCE_DIR "" CACHE PATH "Existing libdatachannel checkout with submodules (optional)")
+set(OPUS_SOURCE_DIR "" CACHE PATH "Existing Opus 1.6.1 checkout (optional)")
 if(JUCE_SOURCE_DIR)
     add_subdirectory("${JUCE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/juce")
 else()
@@ -50,9 +51,24 @@ if(NOT juice_patched STREQUAL juice_agent)
     file(WRITE "${juice_agent_header}" "${juice_patched}")
 endif()
 
-set(DAW_SHARE_SERVER "https://daw-share-codes-92848558.us-central1.run.app" CACHE STRING
-    "URL of the short-code server (server/); empty keeps the long pasted codes")
-add_compile_definitions(DAW_SHARE_SERVER="${DAW_SHARE_SERVER}")
+# Opus carries the lower-quality preview that is heard while a take is being recorded. SIMD is left off so that one
+# configuration builds every architecture, including the Intel build made on Apple silicon.
+set(OPUS_DISABLE_INTRINSICS ON CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+if(MSVC AND CMAKE_MSVC_RUNTIME_LIBRARY STREQUAL "MultiThreaded")
+    set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
+endif()
+set(BUILD_TESTING OFF) # Opus would otherwise register its own tests here
+if(OPUS_SOURCE_DIR)
+    add_subdirectory("${OPUS_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/opus" EXCLUDE_FROM_ALL)
+else()
+    include(FetchContent)
+    FetchContent_Declare(opus GIT_REPOSITORY https://github.com/xiph/opus.git GIT_TAG v1.6.1 GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(opus)
+endif()
+unset(BUILD_TESTING)
 
 set(FORMATS VST3 Standalone)
 if(APPLE)
@@ -68,7 +84,7 @@ juce_add_plugin(DawShare
 target_sources(DawShare PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/Transfer.cpp)
 target_include_directories(DawShare PRIVATE src)
 target_compile_definitions(DawShare PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(DawShare PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto juce::juce_audio_utils
+target_link_libraries(DawShare PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto Opus::opus juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 target_sources(DawShare_Standalone PRIVATE src/StandaloneApp.cpp)
@@ -85,7 +101,7 @@ if(BUILD_TESTING)
     target_sources(ProcessorTest PRIVATE tests/processor_test.cpp src/PluginProcessor.cpp src/PluginEditor.cpp src/Transfer.cpp)
     target_include_directories(ProcessorTest PRIVATE src)
     target_compile_definitions(ProcessorTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1)
-    target_link_libraries(ProcessorTest PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto
+    target_link_libraries(ProcessorTest PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto Opus::opus
         juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags)
     add_test(NAME processor COMMAND ProcessorTest)
 endif()

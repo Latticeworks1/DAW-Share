@@ -12,10 +12,19 @@
 
 // Direct file transfer between two peers. Signaling is two pasted codes (offer, then answer); the codes carry the
 // complete session description including the gathered candidates, so IPv6 addresses travel with the code and ICE prefers
-// a direct pair. No relay is configured. Setup follows libdatachannel's copy-paste example.
+// a direct pair. No server or relay is involved apart from STUN. Setup follows libdatachannel's copy-paste example.
+// One object is one connection: after it closes, a new object with the same Identity and the same code from the other
+// side reconnects.
 class Transfer
 {
 public:
+    // Fixed certificate, ICE credentials and UDP port. Left empty, the library generates them per connection.
+    struct Identity
+    {
+        std::string certificatePem, keyPem, ufrag, password;
+        uint16_t port = 0;
+    };
+
     struct Events
     {
         std::function<void(const std::string&)> status;
@@ -24,9 +33,17 @@ public:
         std::function<void(const std::string&)> error;
         // The other side wants to send a file. Nothing is written until respond(true); without a handler it is declined.
         std::function<void(const std::string& name, uint64_t size)> offered;
+        std::function<void()> liveOffered;             // they want to stream; answer with respondLive
+        std::function<void(bool)> liveAnswered;        // their answer to startLive
+        std::function<void(const std::byte*, size_t)> audio;
+        std::function<void()> opened;                  // the connection is ready
+        std::function<void()> closed;                  // it failed or ended; reported once
+        std::function<void()> left;                    // they disconnected on purpose
+        std::function<void(const std::string& name, bool verified)> delivered; // outcome of a sent take
     };
 
-    Transfer(Events events, std::string saveDirectory);
+    Transfer(Events handlers, std::string directory) : Transfer(std::move(handlers), std::move(directory), Identity()) {}
+    Transfer(Events events, std::string saveDirectory, Identity identity);
     ~Transfer();
 
     // Hosting side: produces an offer code, then waits for the answer code.
@@ -40,6 +57,21 @@ public:
     // Streams the file in chunks; returns immediately, progress and errors arrive through Events.
     void sendFile(const std::string& path);
 
+    // The preview of a take travels on a second, unordered channel without retransmission. Accepting it also accepts the
+    // full WAV takes that follow, without a prompt for each.
+    void startLive();
+    void respondLive(bool accept);
+    void sendAudio(const std::byte* data, size_t size);
+    bool sendClip(const std::string& path); // false if it could not be started
+    bool isSending() const { return sending; }
+
+    // Keeps the other side informed that this one is alive. silentMs is the time since anything arrived from them;
+    // it stays zero for a peer that never pings.
+    void ping();
+    int silentMs() const;
+    // Tells the other side that this disconnect is deliberate.
+    void leave();
+
     // Accepts or declines the file most recently offered.
     void respond(bool accept);
 
@@ -50,6 +82,11 @@ public:
 private:
     void setup(std::function<void(std::string)> codeReady);
     void attach(std::shared_ptr<rtc::DataChannel> channel);
+    void attachAudio(std::shared_ptr<rtc::DataChannel> channel);
+    bool send(const std::string& control);
+    void closed();
+    std::shared_ptr<rtc::DataChannel> files() const;
+    bool startSending(const std::string& path, bool clip);
     void onMessage(rtc::message_variant data);
     void finishReceive(const std::string& hash);
     void fail(const std::string& message);
@@ -57,7 +94,13 @@ private:
     Events events;
     std::string saveDirectory;
     std::shared_ptr<rtc::PeerConnection> pc;
-    std::shared_ptr<rtc::DataChannel> dc;
+    Identity identity;
+    std::shared_ptr<rtc::DataChannel> dc, audioChannel;
+    std::mutex audioLock;
+    mutable std::mutex channelLock; // guards dc
+    std::atomic<int64_t> lastHeard {0};
+    std::atomic<bool> peerPings {false}, wasOpen {false}, reportedClosed {false};
+    std::atomic<bool> listening {false}, takesClips {false};
     std::mutex lock;
     std::condition_variable drained;
     std::thread sender;
