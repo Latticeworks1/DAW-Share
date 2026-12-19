@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Live.h"
 #include "Pairing.h"
+#include "Rendezvous.h"
 #include "Transfer.h"
 
 // The processor owns the session so that it continues while the host closes and reopens the editor. A session outlives
@@ -20,6 +21,9 @@ public:
         bool reconnecting = false;  // this pairing has been connected before
         bool theyLeft = false;      // their last disconnect was deliberate
         bool canReconnect = false;  // a saved pairing exists
+        juce::String room;          // short code shown by the host
+        bool viaRoom = false;       // this connection is being set up with a short code
+        bool serverFailed = false;  // fall back to the long pasted codes
         juce::String status, code, error, name, receivedPath;
         bool open = false, sending = false;
         uint64_t done = 0, total = 0;
@@ -62,6 +66,9 @@ public:
     void startJoin(const juce::String& offerCode); // the code of the saved pairing reconnects it
     void applyReply(const juce::String& answerCode);
     void reconnect();                               // from the saved pairing, after this side disconnected
+    // Short-code versions of the first exchange, used when a code server is configured.
+    void hostRoom();
+    void joinRoom(const juce::String& typed);       // a pasted long code is accepted as well
     void sendFile(const juce::File&);
     void respondToOffer(bool accept);
     void startRecording();
@@ -87,6 +94,9 @@ private:
     void beginCapture(bool streaming);
     void stopThreads();
     void notePeer(const juce::String& theirCode);
+    void join(const juce::String& offerCode);
+    juce::String waitForCode();
+    void serverProblem(const juce::String& message);
 
     mutable std::mutex lock;
     SessionState state;
@@ -106,5 +116,6 @@ private:
     std::atomic<double> hostRate {0.0};
     std::thread supervisor, recorder;
     std::atomic<bool> quit {false};
+    Rendezvous rendezvous; // stopped first by endSession, because its job starts connections
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareProcessor)
 };

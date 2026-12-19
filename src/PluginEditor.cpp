@@ -144,8 +144,8 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     ownCode.setColour(juce::TextEditor::outlineColourId, panel);
     bar.setColour(juce::ProgressBar::foregroundColourId, accent);
 
-    hostButton.onClick = [this] { joining = false; lastError.clear(); share.startHost(); };
-    joinButton.onClick = [this] { joining = true; share.endSession(); lastError.clear(); };
+    hostButton.onClick = [this] { joining = false; lastError.clear(); if (shortCodes) share.hostRoom(); else share.startHost(); };
+    joinButton.onClick = [this] { joining = true; share.endSession(); lastError.clear(); roomEntry.clear(); };
     reconnectButton.onClick = [this] { joining = false; lastError.clear(); share.reconnect(); };
     resetButton.onClick = [this] { joining = false; share.endSession(); lastError.clear(); };
     copyButton.onClick = [this] { juce::SystemClipboard::copyTextToClipboard(ownCode.getText()); };
@@ -153,7 +153,7 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     {
         const auto pasted = juce::SystemClipboard::getTextFromClipboard().trim();
         lastError.clear();
-        if (joining) { joining = false; share.startJoin(pasted); }
+        if (joining) { joining = false; share.startJoin(pasted); } // only without a code server
         else share.applyReply(pasted);
     };
     sendButton.onClick = [this]
@@ -166,6 +166,22 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
                 if (safe != nullptr && selection.getResult().existsAsFile()) safe->share.sendFile(selection.getResult());
             });
     };
+    addChildComponent(roomCode);
+    roomCode.setJustificationType(juce::Justification::centred);
+    roomCode.setFont(juce::Font(juce::FontOptions(56.0f, juce::Font::bold)));
+    roomCode.setColour(juce::Label::textColourId, text);
+    addChildComponent(roomEntry);
+    roomEntry.setJustification(juce::Justification::centred);
+    roomEntry.setFont(juce::Font(juce::FontOptions(32.0f, juce::Font::bold)));
+    roomEntry.setTextToShowWhenEmpty("code", text.withAlpha(0.35f));
+    roomEntry.setColour(juce::TextEditor::backgroundColourId, panel);
+    roomEntry.setColour(juce::TextEditor::textColourId, text);
+    addChildComponent(connectButton);
+    connectButton.setColour(juce::TextButton::buttonColourId, accent);
+    connectButton.setColour(juce::TextButton::textColourOffId, background);
+    connectButton.onClick = [this] { lastError.clear(); share.joinRoom(roomEntry.getText()); };
+    roomEntry.onReturnKey = connectButton.onClick;
+    if (shortCodes) joinButton.setButtonText("Join: type their code");
     addChildComponent(ipBadge);
     ipBadge.setJustificationType(juce::Justification::centred);
     ipBadge.setColour(juce::Label::textColourId, background);
@@ -201,6 +217,10 @@ void ShareEditor::resized()
     area.removeFromTop(8);
     step.setBounds(area.removeFromTop(44));
     auto codeRow = area.removeFromTop(wasOpen ? 0 : 112); // codes are finished with once connected
+    roomCode.setBounds(codeRow);
+    auto entry = codeRow.withSizeKeepingCentre(360, juce::jmin(56, codeRow.getHeight()));
+    connectButton.setBounds(entry.removeFromRight(130));
+    roomEntry.setBounds(entry.withTrimmedRight(10));
     auto buttons = codeRow.removeFromRight(130);
     ownCode.setBounds(codeRow);
     copyButton.setBounds(buttons.removeFromTop(32).withTrimmedLeft(8));
@@ -242,7 +262,24 @@ void ShareEditor::refresh()
     else if (s.reconnecting) instruction = "Nothing needs to be sent again. Leave this open, or press Disconnect to stop trying.";
     else if (s.hosting) instruction = "Send this code to the other person. When they send a reply code back, copy it and press Paste reply code.";
     else instruction = "Send this reply code back to the host. The connection opens when they paste it.";
+    const bool useRooms = shortCodes && (idle || s.reconnecting || (s.viaRoom && ! s.serverFailed));
+    if (! idle) joining = false;
+    if (useRooms && ! s.open && ! s.reconnecting)
+    {
+        if (idle && joining) instruction = "Type the code they tell you, then press Connect.";
+        else if (idle) instruction = s.canReconnect ? "Press Reconnect to rejoin the person you were connected to, or start again with a new code."
+                                                    : "One of you presses Host and reads the code out. The other presses Join and types it.";
+        else if (s.hosting) instruction = "Tell them this code. It works once, for ten minutes.";
+        else instruction = "Connecting.";
+    }
     step.setText(instruction, juce::dontSendNotification);
+    ownCode.setVisible(! useRooms);
+    copyButton.setVisible(! useRooms);
+    pasteButton.setVisible(! useRooms);
+    roomCode.setVisible(useRooms && s.viaRoom && s.hosting && ! s.open && ! s.reconnecting);
+    roomCode.setText(s.room.isEmpty() ? juce::String("......") : s.room, juce::dontSendNotification);
+    roomEntry.setVisible(useRooms && idle && joining);
+    connectButton.setVisible(roomEntry.isVisible());
 
     ownCode.setText(s.code, false);
     copyButton.setEnabled(s.code.isNotEmpty());

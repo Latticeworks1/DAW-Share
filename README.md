@@ -20,24 +20,24 @@ Then restart your DAW (or rescan plugins) and load **DAW Share**. On Windows you
 
 ## Use
 
-1. One person presses Host: new code and sends the code to the other person, for example in a chat message.
-2. The other presses Join: paste code, copies that code, presses Paste code and connect, and sends the reply code back.
-3. The host copies the reply code and presses Paste reply code. Both windows then show a direct connection.
+1. One person presses Host: new code and reads out the six-character code.
+2. The other presses Join: type their code, types it and presses Connect.
+3. Both windows then show a direct connection. A code works once and expires after ten minutes.
 4. Either side presses Send file (or drops a file on the window). The other side sees the name, type and size and chooses Accept or Decline; nothing is written before Accept. Accepted files are saved in `~/Music/DAW Share` and appear under a DRAG TO TRACK handle.
 
-The codes are exchanged once. If either side quits, disconnects or loses the network, both reconnect from the saved pairing: leave the window open, or press Reconnect later. Pasting the original code again also works. Each side keeps its own certificate and the other side's description in `pairing.json` in the user application data folder, and only the paired machine can reconnect. A change of public address on both sides requires new codes.
+The code is needed once. If either side quits, disconnects or loses the network, both reconnect from the saved pairing: leave the window open, or press Reconnect later. Each side keeps its own certificate and the other side's description in `pairing.json` in the user application data folder, and only the paired machine can reconnect. A change of public address on both sides requires new codes.
 
 ## Go live
 
-Put the plugin last on the master bus and press Go live. The other person accepts once and then hears your output until you press Stop live, with no time limit and no file written. The audio is uncompressed 32-bit float stereo at your project's sample rate, about 3.1 Mbit/s at 48 kHz, on a channel that resends lost packets. When both sides run at the same sample rate the samples arrive unaltered; otherwise they are resampled with a windowed sinc. Playback runs half a second or more behind. If the connection cannot carry the stream, the sender's window says that audio is being dropped. Both people need 0.5.0.
+Put the plugin last on the master bus and press Go live. The other person accepts once and then hears your output until you press Stop live, with no time limit and no file written. The audio is uncompressed 32-bit float stereo at your project's sample rate, about 3.1 Mbit/s at 48 kHz, on a channel that resends lost packets. When both sides run at the same sample rate the samples arrive unaltered; otherwise they are resampled with a windowed sinc. Playback runs half a second or more behind. If the connection cannot carry the stream, the sender's window says that audio is being dropped. Both people need 0.5.0 or later.
 
 ## Record and send
 
-Put the plugin on the master bus (or on the one track you want heard), press Record, play, and press Stop and send. The other person accepts once, then hears a lower-quality preview while you record and receives the full recording (32-bit float WAV) when you stop. Your copies stay in `~/Music/DAW Share/My takes`, and a take that cannot be delivered waits there until the connection returns. A take is limited to 30 minutes. The preview is for listening, not for playing together, because of the network and buffering delay. The standalone app can listen but cannot record. Both people need 0.5.0.
+Put the plugin on the master bus (or on the one track you want heard), press Record, play, and press Stop and send. The other person accepts once, then hears a lower-quality preview while you record and receives the full recording (32-bit float WAV) when you stop. Your copies stay in `~/Music/DAW Share/My takes`, and a take that cannot be delivered waits there until the connection returns. A take is limited to 30 minutes. The preview is for listening, not for playing together, because of the network and buffering delay. The standalone app can listen but cannot record. Both people need 0.5.0 or later.
 
 ## Connection
 
-No server holds your codes or files; the only outside service is a public STUN server, which reports your public address. The codes include your public IP addresses. The connection is encrypted by DTLS, each file is verified with SHA-256, data beyond the announced size is rejected, and file names from the other side are reduced to a plain name. A direct path is required: IPv6 on both machines is the usual way, and some routers allow it over IPv4. If no path exists the window keeps trying and says so.
+The code server in `server/` only swaps the two connection descriptions, which include both public IP addresses, and keeps them in memory for up to ten minutes; files and audio never pass through it. A public STUN server reports your public address. If the code server cannot be reached, the host window shows a long code instead, which the other side pastes into the same box and answers with a reply code. The connection is encrypted by DTLS, each file is verified with SHA-256, data beyond the announced size is rejected, and file names from the other side are reduced to a plain name. A direct path is required: IPv6 on both machines is the usual way, and some routers allow it over IPv4. If no path exists the window keeps trying and says so.
 
 ## Build
 

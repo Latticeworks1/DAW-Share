@@ -203,6 +203,31 @@ int main()
     host.endSession();
     guest.endSession();
 
+    // Short codes, through the code server named at build time or in DAW_SHARE_SERVER.
+    if (Rendezvous::server().isNotEmpty())
+    {
+        ShareProcessor caller, friendSide, late;
+        caller.pairingFile = folder.getChildFile("caller.json");
+        friendSide.pairingFile = folder.getChildFile("friend.json");
+        late.pairingFile = folder.getChildFile("late.json");
+        caller.hostRoom();
+        CHECK(waitFor([&] { return caller.snapshot().room.length() == 6; }, 20));
+        if (const auto path = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT_ROOM", {}); path.isNotEmpty())
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> editor(caller.createEditor());
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(500);
+            juce::File file(path); file.deleteFile();
+            juce::FileOutputStream out(file);
+            CHECK(juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), out));
+        }
+        friendSide.joinRoom(caller.snapshot().room.toLowerCase());
+        CHECK(waitFor([&] { return caller.snapshot().open && friendSide.snapshot().open; }, 30));
+        late.joinRoom("ZZZZZZ");
+        CHECK(waitFor([&] { return late.snapshot().error.isNotEmpty(); }, 10));
+        caller.hostRoom(); // restarting while waiting must cancel cleanly
+        caller.endSession();
+    }
+
     // A garbage code surfaces an error without crashing.
     ShareProcessor third;
     third.pairingFile = folder.getChildFile("third.json");

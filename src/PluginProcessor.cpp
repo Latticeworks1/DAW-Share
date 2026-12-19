@@ -162,6 +162,7 @@ void ShareProcessor::stopThreads()
 
 void ShareProcessor::endSession()
 {
+    rendezvous.stop();
     stopThreads(); // the recorder thread closes a take in progress, so it is kept on disk
     std::shared_ptr<Transfer> old;
     {
@@ -225,6 +226,11 @@ void ShareProcessor::startJoin(const juce::String& offerCode)
     if (saved.usable() && !saved.hosting && sameCode(saved.theirCode, offerCode)) { reconnect(); return; }
 
     endSession();
+    join(offerCode);
+}
+
+void ShareProcessor::join(const juce::String& offerCode)
+{
     const auto identity = Pairing::newIdentity();
     notePeer(offerCode);
     {
@@ -573,6 +579,84 @@ void ShareProcessor::recordLoop()
         if (take.isOpen()) take.add(frames.data(), count, take.sampleRate());
     }
     take.close();
+}
+
+juce::String ShareProcessor::waitForCode()
+{
+    for (int i = 0; i < 400 && !rendezvous.stopped(); ++i)
+    {
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (state.code.isNotEmpty() || state.error.isNotEmpty()) return state.code;
+        }
+        juce::Thread::sleep(50);
+    }
+    return {};
+}
+
+void ShareProcessor::serverProblem(const juce::String& message)
+{
+    if (rendezvous.stopped()) return;
+    std::lock_guard<std::mutex> guard(lock);
+    state.serverFailed = true;
+    state.status = message;
+}
+
+void ShareProcessor::hostRoom()
+{
+    startHost();
+    { std::lock_guard<std::mutex> guard(lock); state.viaRoom = true; }
+    rendezvous.start([this]
+    {
+        const auto offer = waitForCode();
+        if (offer.isEmpty()) return;
+        const auto created = rendezvous.request("/rooms", offer);
+        const auto room = juce::JSON::parse(created.body)["room"].toString();
+        if (created.status != 201 || room.isEmpty()) return serverProblem("The code server did not answer. Use the long code.");
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            state.room = room; state.status = "Waiting for them to enter the code";
+        }
+        for (int failures = 0; !rendezvous.stopped();)
+        {
+            const auto reply = rendezvous.request("/rooms/" + room + "/answer");
+            if (reply.status == 200) return applyReply(juce::JSON::parse(reply.body)["code"].toString());
+            if (reply.status == 204) { failures = 0; continue; }
+            if (reply.status == 404) return serverProblem("The code expired. Press Disconnect, then Host for a new one.");
+            if (++failures >= 3) return serverProblem("Lost the code server. Use the long code.");
+            juce::Thread::sleep(1000);
+        }
+    });
+}
+
+void ShareProcessor::joinRoom(const juce::String& typed)
+{
+    if (typed.trim().startsWith("DS1.")) { startJoin(typed.trim()); return; }
+    endSession();
+    const auto room = typed.toUpperCase().retainCharacters("ABCDEFGHJKMNPQRSTUVWXYZ23456789");
+    if (room.length() != 6) { std::lock_guard<std::mutex> guard(lock); state.error = "The code is six letters and numbers."; return; }
+    { std::lock_guard<std::mutex> guard(lock); state.status = "Looking up the code"; }
+    rendezvous.start([this, room]
+    {
+        const auto found = rendezvous.request("/rooms/" + room);
+        if (rendezvous.stopped()) return;
+        const auto theirs = juce::JSON::parse(found.body)["code"].toString();
+        std::string sdp;
+        if (found.status != 200 || !Transfer::decodeCode(theirs.toStdString(), sdp))
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            state.status = {};
+            state.error = found.status == 404 ? "No such code. Check it, or ask for a new one."
+                        : found.status == 409 ? "That code has already been used."
+                        : "The code server did not answer.";
+            return;
+        }
+        { std::lock_guard<std::mutex> guard(lock); state.viaRoom = true; }
+        join(theirs);
+        const auto answer = waitForCode();
+        if (answer.isNotEmpty() && rendezvous.request("/rooms/" + room + "/answer", answer).status != 204)
+            serverProblem("Could not send the reply. Ask for a new code.");
+    });
 }
 
 void ShareProcessor::notePeer(const juce::String& theirCode)
