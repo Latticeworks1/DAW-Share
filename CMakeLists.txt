@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 project(DawShare VERSION 0.5.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON) # the static dependencies are linked into shared plugin modules
 set(JUCE_SOURCE_DIR "" CACHE PATH "Existing JUCE 8.0.15 checkout (optional)")
 set(LIBDATACHANNEL_SOURCE_DIR "" CACHE PATH "Existing libdatachannel checkout with submodules (optional)")
 set(OPUS_SOURCE_DIR "" CACHE PATH "Existing Opus 1.6.1 checkout (optional)")
