@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Builds a Release build of DAW Share for this Mac's architecture, runs the tests,
+# Builds a Release build of DAW Share for this Mac's architecture, or the one named in ARCH, runs the tests,
 # seals the bundles ad hoc and zips VST3, AU and the standalone app.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 VERSION=$(grep -m1 'project(DawShare VERSION' CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')
-ARCH=$(uname -m)
+ARCH="${ARCH:-$(uname -m)}"
 BUILD_DIR="build-release"
 DIST_DIR="dist"
 
-cmake -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+cmake -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+    -DCMAKE_OSX_ARCHITECTURES="$ARCH" ${OPENSSL_ROOT_DIR:+-DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR"}
 cmake --build "$BUILD_DIR" -j "$(sysctl -n hw.ncpu)"
 ctest --test-dir "$BUILD_DIR" --output-on-failure
 
@@ -19,6 +20,8 @@ for bundle in "$ARTEFACTS/VST3/DAW Share.vst3" "$ARTEFACTS/AU/DAW Share.componen
     codesign --force --deep --sign - --timestamp=none "$bundle"
     codesign --verify --deep --strict "$bundle"
 done
+
+lipo -archs "$ARTEFACTS/VST3/DAW Share.vst3/Contents/MacOS/DAW Share" | grep -qx "$ARCH" || { echo "wrong architecture" >&2; exit 1; }
 
 # Static linking is the point: no Homebrew library may be referenced.
 if otool -L "$ARTEFACTS/VST3/DAW Share.vst3/Contents/MacOS/DAW Share" | grep -q '/opt/homebrew\|/usr/local'; then
