@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "Playback.h"
 #include "Live.h"
 #include "Pairing.h"
 #include "Rendezvous.h"
@@ -9,7 +10,8 @@
 // its connections: when one is lost, both sides keep making new ones from the saved pairing until they meet again or
 // this side disconnects. Connection callbacks only record what happened; the supervisor thread acts on it, so a
 // connection is never destroyed from one of its own callbacks.
-class ShareProcessor final : public juce::AudioProcessor
+class ShareProcessor final : public juce::AudioProcessor,
+                             private juce::Timer
 {
 public:
     enum class Phase { idle, awaitingReply, connecting, connected };
@@ -29,6 +31,8 @@ public:
         uint64_t done = 0, total = 0;
         juce::String route;         // how the open connection travels, e.g. "Connected directly over IPv6"
         bool peerKnown = false, peerHasIPv6 = false; // read from the addresses in their connection description
+        bool hostStalled = false;   // I am streaming or recording and the DAW has stopped calling the plugin
+        bool ownOutput = false;     // their audio is playing on the computer's output instead of through the DAW
         bool recording = false;
         bool live = false;          // my input is being streamed, uncompressed
         bool liveDropping = false;  // their connection cannot keep up
@@ -47,6 +51,8 @@ public:
     void prepareToPlay(double sampleRate, int) override { hostRate = sampleRate; }
     void releaseResources() override {}
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlockBypassed;
     bool isBusesLayoutSupported(const BusesLayout&) const override;
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -81,8 +87,27 @@ public:
     SessionState snapshot() const;
     static juce::File receiveFolder();
     juce::File pairingFile = Pairing::defaultFile();
+    // Incoming audio, and where it goes while the DAW is not calling. The two functions are replaced by tests.
+    playback::Incoming incoming;
+    std::function<std::unique_ptr<playback::Output>(juce::String& error)> openOutput = [this](juce::String& error)
+    {
+        auto device = std::make_unique<playback::DeviceOutput>(incoming);
+        error = device->open();
+        if (error.isNotEmpty()) device.reset();
+        return std::unique_ptr<playback::Output>(std::move(device));
+    };
+    // On Windows the DAW must find its device free when it comes to the front again, so it has to be elsewhere.
+    std::function<bool()> hostAway = []
+    {
+       #if JUCE_WINDOWS
+        return !juce::Process::isForegroundProcess();
+       #else
+        return true;
+       #endif
+    };
 
 private:
+    void timerCallback() override; // opens and closes the own output
     std::shared_ptr<Transfer> makeTransfer(const Transfer::Identity&);
     std::shared_ptr<Transfer> link() const;
     void startSupervisor();
@@ -109,9 +134,9 @@ private:
     juce::int64 nextAttempt = 0, lastPing = 0, tryingSince = 0; // guarded by lock
 
     live::Capture capture;
-    live::Player player;
-    live::PreviewDecoder preview {player};
-    live::LivePlayer stream;
+    live::PreviewDecoder preview {incoming.player};
+    std::unique_ptr<playback::Output> output; // message thread
+    juce::uint32 retryOutputAt = 0;             // message thread
     std::atomic<bool> streaming {false}; // what is captured goes out live and is not written to a take
     std::atomic<double> hostRate {0.0};
     std::thread supervisor, recorder;

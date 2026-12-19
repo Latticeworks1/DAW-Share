@@ -21,9 +21,42 @@ bool sameCode(const juce::String& a, const juce::String& b)
 
 ShareProcessor::ShareProcessor() : AudioProcessor(BusesProperties()
     .withInput("Input", juce::AudioChannelSet::stereo(), true)
-    .withOutput("Output", juce::AudioChannelSet::stereo(), true)) {}
+    .withOutput("Output", juce::AudioChannelSet::stereo(), true)) { startTimer(100); }
 
-ShareProcessor::~ShareProcessor() { endSession(); }
+ShareProcessor::~ShareProcessor()
+{
+    stopTimer();
+    output.reset();
+    endSession();
+}
+
+void ShareProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    incoming.hostCalled(); // bypassed is silent on purpose, not stopped
+    AudioProcessor::processBlockBypassed(buffer, midi);
+}
+
+void ShareProcessor::timerCallback()
+{
+    bool listening = false;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        listening = canStream && state.listening && state.phase == Phase::connected;
+    }
+    if (!(listening && incoming.arriving() && incoming.stalled() && hostAway()))
+    {
+        output.reset();
+        retryOutputAt = 0;
+        return;
+    }
+    if (output != nullptr || juce::Time::getMillisecondCounter() < retryOutputAt) return;
+    juce::String error;
+    output = openOutput(error);
+    if (output != nullptr) return;
+    retryOutputAt = juce::Time::getMillisecondCounter() + 5000;
+    std::lock_guard<std::mutex> guard(lock);
+    state.error = "Could not play their audio while the DAW is stopped: " + error;
+}
 
 bool ShareProcessor::isBusesLayoutSupported(const BusesLayout& layout) const
 {
@@ -41,8 +74,7 @@ void ShareProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     // The input passes through; network and disk work never run here. Capture comes before the mix, so the other
     // side's audio is never recorded or sent back to them.
     capture.push(buffer);
-    player.mix(buffer, hostRate);
-    stream.mix(buffer, hostRate);
+    incoming.fromHost(buffer, hostRate);
 }
 
 void ShareProcessor::getStateInformation(juce::MemoryBlock& destination)
@@ -142,8 +174,8 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
             state.status = verified ? "They have " + file : "They did not take " + file + ". It stays in My takes.";
         });
     };
-    events.audio = [this](const std::byte* data, size_t size) { preview.push(data, size); };
-    events.pcm = [this](const std::byte* data, size_t size) { stream.push(data, size); };
+    events.audio = [this](const std::byte* data, size_t size) { incoming.arrived(); preview.push(data, size); };
+    events.pcm = [this](const std::byte* data, size_t size) { incoming.arrived(); incoming.stream.push(data, size); };
     events.opened = [this, record] { record([&] { openedFlag = true; }); };
     events.closed = [this, record] { record([&] { closedFlag = true; }); };
     events.left = [this, record] { record([&] { state.theyLeft = true; closedFlag = true; }); };
@@ -178,7 +210,7 @@ void ShareProcessor::endSession()
     if (old) old->leave();
     old.reset(); // destroyed outside the lock: its callbacks take the lock
     preview.reset();
-    stream.flush();
+    incoming.stream.flush();
 }
 
 void ShareProcessor::startHost()
@@ -370,7 +402,7 @@ void ShareProcessor::lost()
     }
     old.reset();
     preview.reset();
-    stream.flush();
+    incoming.stream.flush();
 }
 
 void ShareProcessor::startSupervisor()
@@ -448,7 +480,7 @@ void ShareProcessor::respondToLive(bool accept)
         state.liveOffered = false; state.listening = accept;
         state.status = accept ? "Listening" : "Not listening";
     }
-    if (!accept) { preview.reset(); stream.flush(); }
+    if (!accept) { preview.reset(); incoming.stream.flush(); }
     if (current) current->respondLive(accept);
 }
 
@@ -683,6 +715,8 @@ ShareProcessor::SessionState ShareProcessor::snapshot() const
     copy.open = state.phase == Phase::connected && transfer && transfer->isOpen();
     copy.takesWaiting = takes.size();
     copy.canReconnect = saved;
+    copy.hostStalled = (state.recording || state.live) && incoming.stalled();
+    copy.ownOutput = output != nullptr;
     return copy;
 }
 

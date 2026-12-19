@@ -229,6 +229,15 @@ public:
         readFrame = position;
     }
 
+    // Reading thread. After a change of reader, drops what piled up while nothing was reading.
+    void catchUp()
+    {
+        const auto end = writeFrame.load();
+        const auto cushion = (uint64_t) (sourceRate.load() * liveCushionSeconds);
+        if (end > position + cushion) position = end - cushion;
+        readFrame = position;
+    }
+
     // Discards what has arrived so far, not what arrives after this call.
     void flush() { flushTo = writeFrame.load(); flushRequested = true; }
 

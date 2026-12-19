@@ -34,7 +34,18 @@ int main()
         source.replaceWithData(data.getData(), data.getSize());
     }
 
+    // Stands in for the computer's output, which a test must not play through; the test asks for the blocks itself.
+    struct CountedOutput : playback::Output
+    {
+        explicit CountedOutput(int& count) : open(count) { ++open; }
+        ~CountedOutput() override { --open; }
+        int& open;
+    };
+    int outputsOpen = 0;
     ShareProcessor host, guest;
+    const auto counted = [&](juce::String&) -> std::unique_ptr<playback::Output> { return std::make_unique<CountedOutput>(outputsOpen); };
+    host.openOutput = guest.openOutput = counted;
+    host.hostAway = guest.hostAway = [] { return true; };
     host.pairingFile = folder.getChildFile("host.json"); // never the user's saved pairing
     guest.pairingFile = folder.getChildFile("guest.json");
     host.startHost();
@@ -179,6 +190,83 @@ int main()
         stream(100, false);
         CHECK(lossless()); // including peaks above full scale
         CHECK(!host.snapshot().liveDropping);
+        CHECK(outputsOpen == 0);
+
+        // The listener's DAW stops calling the plugin: its own output takes the audio over, still sample for sample.
+        juce::AudioBuffer<float> out(2, 480), in(2, 480);
+        const auto pass = [&](bool hostCalls, bool dawCalls, std::vector<float>& fromOwn, std::vector<float>& fromDaw)
+        {
+            for (int i = 0; i < 480; ++i)
+                for (int ch = 0; ch < 2; ++ch) out.setSample(ch, i, noise.nextFloat() - 0.5f);
+            if (hostCalls)
+            {
+                sent.insert(sent.end(), out.getReadPointer(1), out.getReadPointer(1) + 480);
+                host.processBlock(out, midi);
+            }
+            if (dawCalls)
+            {
+                in.clear();
+                guest.processBlock(in, midi);
+                fromDaw.insert(fromDaw.end(), in.getReadPointer(1), in.getReadPointer(1) + 480);
+            }
+            in.clear();
+            guest.incoming.fromOwnOutput(in, 48000.0);
+            fromOwn.insert(fromOwn.end(), in.getReadPointer(1), in.getReadPointer(1) + 480);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(10); // lets the processor's timer run
+        };
+        const auto peak = [](const std::vector<float>& v) { float p = 0; for (auto x : v) p = std::max(p, std::abs(x)); return p; };
+        const auto excerptIsExact = [&](const std::vector<float>& v)
+        {
+            if (v.size() < 9600 || peak(v) == 0.0f) return false;
+            const auto end = v.end() - 960; // two blocks from the end, clear of any handover
+            return std::search(sent.begin(), sent.end(), end - 4800, end) != sent.end();
+        };
+        sent.clear();
+        std::vector<float> own, daw;
+        for (int i = 0; i < 150; ++i) pass(true, false, own, daw);
+        CHECK(outputsOpen == 1);
+        CHECK(guest.snapshot().ownOutput);
+        CHECK(excerptIsExact(own));
+
+        // The DAW comes back: the audio returns to it and the own output is closed.
+        own.clear();
+        for (int i = 0; i < 100; ++i) pass(true, true, own, daw);
+        CHECK(peak(own) == 0.0f);
+        CHECK(excerptIsExact(daw));
+        CHECK(outputsOpen == 0);
+
+        // Bypassed is not stopped: nothing is moved to the own output.
+        own.clear();
+        for (int i = 0; i < 60; ++i)
+        {
+            guest.processBlockBypassed(in, midi);
+            pass(true, false, own, daw);
+        }
+        CHECK(peak(own) == 0.0f);
+        CHECK(outputsOpen == 0);
+
+        // The sender's DAW stops: the sender is told.
+        CHECK(!host.snapshot().hostStalled);
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        CHECK(host.snapshot().hostStalled);
+
+        // Nothing arrives any more, so no output is held open.
+        std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+        CHECK(outputsOpen == 0);
+
+        // Set DAW_SHARE_TEST_DEVICE to check that the real default output opens and asks for audio. It plays silence.
+        if (juce::SystemStats::getEnvironmentVariable("DAW_SHARE_TEST_DEVICE", {}).isNotEmpty())
+        {
+            playback::Incoming silent;
+            playback::DeviceOutput device(silent);
+            const auto error = device.open();
+            if (error.isNotEmpty()) std::cerr << error << "\n";
+            CHECK(error.isEmpty());
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(1000);
+            std::cout << "default output asked for " << silent.blocksAskedByOwnOutput() << " blocks in one second\n";
+            CHECK(silent.blocksAskedByOwnOutput() > 10);
+        }
         host.stopLive();
         CHECK(waitFor([&] { return !host.snapshot().live; }, 5));
         CHECK(host.snapshot().takesWaiting == 0); // going live writes no file

@@ -35,6 +35,10 @@ Put the plugin last on the master bus and press Go live. The other person accept
 
 Put the plugin on the master bus (or on the one track you want heard), press Record, play, and press Stop and send. The other person accepts once, then hears a lower-quality preview while you record and receives the full recording (32-bit float WAV) when you stop. Your copies stay in `~/Music/DAW Share/My takes`, and a take that cannot be delivered waits there until the connection returns. A take is limited to 30 minutes. The preview is for listening, not for playing together, because of the network and buffering delay. The standalone app can listen but cannot record. Both people need 0.5.0 or later.
 
+## While your DAW is in the background
+
+Live audio and recording previews are normally heard through the plugin. When the DAW stops processing it, for example because FL Studio's Auto close setting released the audio device, DAW Share plays them on your computer's default output and returns them to the DAW when processing resumes. On Windows this happens only while another program is in front. Your own live audio and recordings come from the DAW, so they pause while it is stopped and the window says so. To avoid that, turn off Auto close in FL Studio's Audio settings and Smart disable in the DAW Share wrapper menu.
+
 ## Connection
 
 The code server in `server/` only swaps the two connection descriptions, which include both public IP addresses, and keeps them in memory for up to ten minutes; files and audio never pass through it. A public STUN server reports your public address. If the code server cannot be reached, the host window shows a long code instead, which the other side pastes into the same box and answers with a reply code. The connection is encrypted by DTLS, each file is verified with SHA-256, data beyond the announced size is rejected, and file names from the other side are reduced to a plain name. A direct path is required: IPv6 on both machines is the usual way, and some routers allow it over IPv4. If no path exists the window keeps trying and says so.
@@ -59,6 +63,7 @@ Without the two source-directory options CMake fetches the pinned releases. On m
 - `src/PluginProcessor.*`: audio passthrough, plus ownership of the connection so a transfer survives the host closing and reopening the editor. Network and disk work never run in `processBlock`.
 - `src/PluginEditor.*`: native interface (no web view).
 - `src/Live.h`: capture, take recording and the Opus preview.
+- `src/Playback.h`: playback of incoming audio while the DAW is not calling the plugin.
 - `src/Pairing.h`: the saved identity and descriptions used to reconnect.
 - `tests/transfer_test.cpp`: two peers in one process exchange codes and move a generated file; pass a size in MiB as the first argument.
 - `tests/processor_test.cpp`: two processors driven through the editor's calls, including a host `reset()` during an open connection.

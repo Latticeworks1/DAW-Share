@@ -314,6 +314,9 @@ void ShareEditor::refresh()
     liveButton.setButtonText(s.live ? "Stop live" : "Go live");
     liveButton.setColour(juce::TextButton::buttonColourId, s.live ? danger : panel);
     if (s.liveDropping) status.setText("Their connection is too slow for lossless audio; parts are being dropped.", juce::dontSendNotification);
+    if (s.hostStalled) status.setText(s.live ? "Your DAW stopped. They hear nothing." : "Your DAW stopped. Not recording.",
+                                      juce::dontSendNotification);
+    else if (s.ownOutput && lastError.isEmpty()) status.setText("DAW stopped: playing on default output.", juce::dontSendNotification);
     recordButton.setVisible(share.canStream);
     recordButton.setEnabled(s.recording || (canCapture && !s.live));
     const int seconds = (int) s.takeSeconds;
