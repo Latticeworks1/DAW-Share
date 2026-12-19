@@ -14,8 +14,6 @@ Click the button for your computer, open the file, and click through the install
   <a href="https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-macOS-x86_64.pkg"><img src="https://img.shields.io/badge/DOWNLOAD%20FOR%20OLDER%20INTEL%20MAC-6e7781?style=for-the-badge" height="48" alt="DOWNLOAD FOR OLDER INTEL MAC"></a>
 </p>
 
-Linux (x86_64, Ubuntu 22.04 or newer): download [DAW-Share-linux-x86_64.tar.gz](https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-linux-x86_64.tar.gz), copy `DAW Share.vst3` to `~/.vst3`, and run `DAW Share` for the standalone app.
-
 Then restart your DAW (or rescan plugins) and load **DAW Share**. On Windows you can also open it from the Start menu without a DAW.
 
 **If your computer warns you** (the installers are not signed): on Windows click *More info*, then *Run anyway*. On a Mac, open *System Settings*, *Privacy & Security*, and click *Open Anyway*.
@@ -28,6 +26,10 @@ Then restart your DAW (or rescan plugins) and load **DAW Share**. On Windows you
 4. Either side presses Send file (or drops a file on the window). The other side sees the name, type and size and chooses Accept or Decline; nothing is written before Accept. Accepted files are saved in `~/Music/DAW Share` and appear under a DRAG TO TRACK handle.
 
 The codes are exchanged once. If either side quits, disconnects or loses the network, both reconnect from the saved pairing: leave the window open, or press Reconnect later. Pasting the original code again also works. Each side keeps its own certificate and the other side's description in `pairing.json` in the user application data folder, and only the paired machine can reconnect. A change of public address on both sides requires new codes.
+
+## Go live
+
+Put the plugin last on the master bus and press Go live. The other person accepts once and then hears your output until you press Stop live, with no time limit and no file written. The audio is uncompressed 32-bit float stereo at your project's sample rate, about 3.1 Mbit/s at 48 kHz, on a channel that resends lost packets. When both sides run at the same sample rate the samples arrive unaltered; otherwise they are resampled with a windowed sinc. Playback runs half a second or more behind. If the connection cannot carry the stream, the sender's window says that audio is being dropped. Both people need 0.5.0.
 
 ## Record and send
 
@@ -66,4 +68,4 @@ Without the two source-directory options CMake fetches the pinned releases. On m
 - One file is sent at a time per direction; there is no resume after a dropped connection.
 - File types are not inspected or restricted, so accept only files you expect.
 - A transfer ends if the DAW unloads the plugin instance or the app quits.
-- Measured on one machine over loopback: 200 MiB at about 28 MiB/s and 2 GiB at about 23 MiB/s. Windows and Linux builds are tested in CI. Transfers between two real networks and use inside a running DAW are untested.
+- Measured on one machine over loopback: 200 MiB at about 28 MiB/s and 2 GiB at about 23 MiB/s. Windows and macOS builds are tested in CI. Transfers between two real networks and use inside a running DAW are untested.

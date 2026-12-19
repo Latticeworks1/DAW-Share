@@ -59,10 +59,10 @@ void ShareEditor::OfferPanel::show(const juce::String& fileName, uint64_t size)
 void ShareEditor::OfferPanel::showLive()
 {
     forLive = true;
-    title = "They want to send you takes";
-    name = "Preview and full recordings";
+    title = "They want you to hear their audio";
+    name = "Live audio and recordings";
     extension = "wav";
-    detail = "You hear each take live, then the file arrives";
+    detail = "Recordings also arrive as WAV files";
     setVisible(true);
     toFront(false);
     repaint();
@@ -120,7 +120,7 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     addAndMakeVisible(ownCode);
     addAndMakeVisible(bar);
     for (auto& handle : drags) { addChildComponent(handle); handle.setColour(juce::TextButton::buttonColourId, text); handle.setColour(juce::TextButton::textColourOffId, background); }
-    for (auto* button : {&recordButton, &listenButton})
+    for (auto* button : {&recordButton, &liveButton, &listenButton})
     {
         addChildComponent(*button);
         button->setColour(juce::TextButton::buttonColourId, panel);
@@ -130,6 +130,11 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     {
         lastError.clear();
         if (share.snapshot().recording) share.stopRecording(); else share.startRecording();
+    };
+    liveButton.onClick = [this]
+    {
+        lastError.clear();
+        if (share.snapshot().live) share.stopLive(); else share.startLive();
     };
     listenButton.onClick = [this] { share.respondToLive(false); };
     ownCode.setMultiLine(true, true);
@@ -205,11 +210,13 @@ void ShareEditor::resized()
     ipBadge.setBounds(statusRow.removeFromRight(230).reduced(0, 3));
     status.setBounds(statusRow);
     auto sendRow = area.removeFromTop(32);
-    sendButton.setBounds(sendRow.removeFromLeft(150));
+    sendButton.setBounds(sendRow.removeFromLeft(120));
     sendRow.removeFromLeft(8);
-    recordButton.setBounds(sendRow.removeFromLeft(170));
+    recordButton.setBounds(sendRow.removeFromLeft(150));
     sendRow.removeFromLeft(8);
-    listenButton.setBounds(sendRow.removeFromLeft(140));
+    liveButton.setBounds(sendRow.removeFromLeft(110));
+    sendRow.removeFromLeft(8);
+    listenButton.setBounds(sendRow.removeFromLeft(120));
     area.removeFromTop(8);
     bar.setBounds(area.removeFromTop(22));
     area.removeFromTop(8);
@@ -228,7 +235,7 @@ void ShareEditor::refresh()
     if (s.open) lastError.clear();
 
     juce::String instruction;
-    if (s.open) instruction = "Connected. Record a take, or send a file or drop one here. Files you receive are saved in " + ShareProcessor::receiveFolder().getFullPathName() + ".";
+    if (s.open) instruction = "Connected. Go live, record a take, or send a file or drop one here. Files you receive are saved in " + ShareProcessor::receiveFolder().getFullPathName() + ".";
     else if (idle && joining) instruction = "Copy the code the host sent you, then press Paste code and connect.";
     else if (idle) instruction = s.canReconnect ? "Press Reconnect to rejoin the person you were connected to, or start again with a new code."
                                                 : "Host creates a code, the other person joins with it, and sends the reply code back.";
@@ -264,8 +271,14 @@ void ShareEditor::refresh()
     else if (s.open && s.liveOffered) offer.showLive();
     else offer.setVisible(false);
 
+    const bool canCapture = s.phase == Phase::connected || (s.phase == Phase::connecting && s.reconnecting);
+    liveButton.setVisible(share.canStream);
+    liveButton.setEnabled(s.live || (canCapture && !s.recording));
+    liveButton.setButtonText(s.live ? "Stop live" : "Go live");
+    liveButton.setColour(juce::TextButton::buttonColourId, s.live ? danger : panel);
+    if (s.liveDropping) status.setText("Their connection is too slow for lossless audio; parts are being dropped.", juce::dontSendNotification);
     recordButton.setVisible(share.canStream);
-    recordButton.setEnabled(s.recording || s.phase == Phase::connected || (s.phase == Phase::connecting && s.reconnecting));
+    recordButton.setEnabled(s.recording || (canCapture && !s.live));
     const int seconds = (int) s.takeSeconds;
     recordButton.setButtonText(s.recording ? "Stop and send  " + juce::String(seconds / 60) + ":" + juce::String(seconds % 60).paddedLeft('0', 2)
                                            : juce::String("Record"));

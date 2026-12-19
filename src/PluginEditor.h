@@ -58,7 +58,7 @@ private:
     double progress = 0.0;
     juce::ProgressBar bar {progress};
     std::array<DragHandle, 6> drags; // newest received files first
-    juce::TextButton recordButton {"Record"}, listenButton {"Stop listening"};
+    juce::TextButton recordButton {"Record"}, listenButton {"Stop listening"}, liveButton {"Go live"};
     bool wasOpen = false;
     juce::StringArray shownClips;
     OfferPanel offer;

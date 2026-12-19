@@ -36,6 +36,7 @@ public:
         std::function<void()> liveOffered;             // they want to stream; answer with respondLive
         std::function<void(bool)> liveAnswered;        // their answer to startLive
         std::function<void(const std::byte*, size_t)> audio;
+        std::function<void(const std::byte*, size_t)> pcm; // lossless live audio
         std::function<void()> opened;                  // the connection is ready
         std::function<void()> closed;                  // it failed or ended; reported once
         std::function<void()> left;                    // they disconnected on purpose
@@ -62,6 +63,9 @@ public:
     void startLive();
     void respondLive(bool accept);
     void sendAudio(const std::byte* data, size_t size);
+    // Live audio travels uncompressed on a third channel that is reliable and ordered. False means the block was not
+    // sent because the channel is missing or more than maxBacklog bytes are still waiting.
+    bool sendLive(const std::byte* data, size_t size, size_t maxBacklog);
     bool sendClip(const std::string& path); // false if it could not be started
     bool isSending() const { return sending; }
 
@@ -83,6 +87,7 @@ private:
     void setup(std::function<void(std::string)> codeReady);
     void attach(std::shared_ptr<rtc::DataChannel> channel);
     void attachAudio(std::shared_ptr<rtc::DataChannel> channel);
+    void attachLive(std::shared_ptr<rtc::DataChannel> channel);
     bool send(const std::string& control);
     void closed();
     std::shared_ptr<rtc::DataChannel> files() const;
@@ -95,7 +100,7 @@ private:
     std::string saveDirectory;
     std::shared_ptr<rtc::PeerConnection> pc;
     Identity identity;
-    std::shared_ptr<rtc::DataChannel> dc, audioChannel;
+    std::shared_ptr<rtc::DataChannel> dc, audioChannel, liveChannel;
     std::mutex audioLock;
     mutable std::mutex channelLock; // guards dc
     std::atomic<int64_t> lastHeard {0};

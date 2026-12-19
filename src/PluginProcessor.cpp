@@ -42,6 +42,7 @@ void ShareProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     // side's audio is never recorded or sent back to them.
     capture.push(buffer);
     player.mix(buffer, hostRate);
+    stream.mix(buffer, hostRate);
 }
 
 void ShareProcessor::getStateInformation(juce::MemoryBlock& destination)
@@ -126,7 +127,7 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
         {
             state.theyAccept = accepted;
             declined = !accepted;
-            state.status = accepted ? "They can hear your takes" : "They are not listening. Takes stay in My takes.";
+            state.status = accepted ? "They can hear you" : "They are not listening. Recordings stay in My takes.";
         });
     };
     events.delivered = [this, record](const std::string& name, bool verified)
@@ -142,6 +143,7 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
         });
     };
     events.audio = [this](const std::byte* data, size_t size) { preview.push(data, size); };
+    events.pcm = [this](const std::byte* data, size_t size) { stream.push(data, size); };
     events.opened = [this, record] { record([&] { openedFlag = true; }); };
     events.closed = [this, record] { record([&] { closedFlag = true; }); };
     events.left = [this, record] { record([&] { state.theyLeft = true; closedFlag = true; }); };
@@ -155,6 +157,7 @@ void ShareProcessor::stopThreads()
     if (supervisor.joinable()) supervisor.join();
     if (recorder.joinable()) recorder.join();
     quit = false;
+    streaming = false;
 }
 
 void ShareProcessor::endSession()
@@ -174,6 +177,7 @@ void ShareProcessor::endSession()
     if (old) old->leave();
     old.reset(); // destroyed outside the lock: its callbacks take the lock
     preview.reset();
+    stream.flush();
 }
 
 void ShareProcessor::startHost()
@@ -360,6 +364,7 @@ void ShareProcessor::lost()
     }
     old.reset();
     preview.reset();
+    stream.flush();
 }
 
 void ShareProcessor::startSupervisor()
@@ -437,17 +442,22 @@ void ShareProcessor::respondToLive(bool accept)
         state.liveOffered = false; state.listening = accept;
         state.status = accept ? "Listening" : "Not listening";
     }
-    if (!accept) preview.reset();
+    if (!accept) { preview.reset(); stream.flush(); }
     if (current) current->respondLive(accept);
 }
 
-void ShareProcessor::startRecording()
+void ShareProcessor::startRecording() { beginCapture(false); }
+void ShareProcessor::startLive() { beginCapture(true); }
+
+void ShareProcessor::beginCapture(bool live)
 {
     {
         std::lock_guard<std::mutex> guard(lock);
-        if (!canStream || state.phase == Phase::idle || state.phase == Phase::awaitingReply || state.recording) return;
+        if (!canStream || state.phase == Phase::idle || state.phase == Phase::awaitingReply || state.recording || state.live) return;
         if (hostRate <= 0.0) { state.error = "Start audio in your DAW first."; return; }
-        state.recording = true;
+        (live ? state.live : state.recording) = true;
+        streaming = live;
+        state.liveDropping = false;
         state.takeSeconds = 0.0;
         state.error = {};
         declined = asked = false;
@@ -457,6 +467,7 @@ void ShareProcessor::startRecording()
 }
 
 void ShareProcessor::stopRecording() { capture.active = false; }
+void ShareProcessor::stopLive() { capture.active = false; }
 
 // Writes what the audio thread captured to the take, sends the preview, and delivers finished takes in order.
 void ShareProcessor::recordLoop()
@@ -464,6 +475,8 @@ void ShareProcessor::recordLoop()
     live::TakeRecorder take(receiveFolder().getChildFile("My takes"));
     live::PreviewEncoder encoder;
     std::vector<float> frames((size_t) live::blockFrames * 2);
+    std::vector<std::byte> packet;
+    juce::int64 droppedAt = 0;
     const auto finish = [&]
     {
         const auto file = take.close();
@@ -488,6 +501,17 @@ void ShareProcessor::recordLoop()
         while (capture.ready() >= (on ? live::blockFrames : 1) && !quit)
         {
             const int count = capture.pop(frames.data(), live::blockFrames);
+            if (streaming)
+            {
+                if (!listening || !current) continue;
+                const auto wireRate = (uint32_t) std::llround(rate);
+                packet.resize(live::headerBytes + (size_t) count * 2 * sizeof(float));
+                std::memcpy(packet.data(), &wireRate, live::headerBytes);
+                std::memcpy(packet.data() + live::headerBytes, frames.data(), packet.size() - live::headerBytes);
+                if (!current->sendLive(packet.data(), packet.size(), (size_t) (rate * 2 * sizeof(float) * live::liveBacklogSeconds)))
+                    droppedAt = now();
+                continue;
+            }
             if (take.isOpen() && std::abs(take.sampleRate() - rate) > 0.5) finish(); // the project rate changed
             if (!take.add(frames.data(), count, rate))
             {
@@ -499,7 +523,18 @@ void ShareProcessor::recordLoop()
             if (on && listening && current)
                 encoder.push(frames.data(), count, rate, [&](const std::byte* data, size_t size) { current->sendAudio(data, size); });
         }
-        if (!on && take.isOpen()) finish();
+        if (streaming)
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            state.liveDropping = droppedAt != 0 && now() - droppedAt < 2000;
+            if (!on && capture.ready() == 0 && !capture.active)
+            {
+                streaming = false;
+                state.live = state.liveDropping = false;
+                state.status = "Live ended";
+            }
+        }
+        else if (!on && take.isOpen()) finish();
         else if (!on)
         {
             std::lock_guard<std::mutex> guard(lock);

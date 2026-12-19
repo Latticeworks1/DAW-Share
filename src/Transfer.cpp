@@ -124,11 +124,19 @@ Transfer::~Transfer()
     if (pc) pc->resetCallbacks();
     auto channel = files();
     if (channel) channel->resetCallbacks();
-    { std::lock_guard<std::mutex> guard(audioLock); if (audioChannel) audioChannel->resetCallbacks(); }
+    {
+        std::lock_guard<std::mutex> guard(audioLock);
+        if (audioChannel) audioChannel->resetCallbacks();
+        if (liveChannel) liveChannel->resetCallbacks();
+    }
     drained.notify_all();
     if (sender.joinable()) sender.join();
     if (channel) channel->close();
-    { std::lock_guard<std::mutex> guard(audioLock); if (audioChannel) audioChannel->close(); }
+    {
+        std::lock_guard<std::mutex> guard(audioLock);
+        if (audioChannel) audioChannel->close();
+        if (liveChannel) liveChannel->close();
+    }
     if (pc) pc->close();
 }
 
@@ -230,6 +238,7 @@ void Transfer::createOffer(std::function<void(std::string)> codeReady)
         unreliable.reliability.unordered = true;
         unreliable.reliability.maxRetransmits = 0;
         attachAudio(pc->createDataChannel("audio", unreliable));
+        attachLive(pc->createDataChannel("live"));
         pc->setLocalDescription(rtc::Description::Type::Offer, credentials(identity));
     }
     catch (const std::exception& e) { fail(std::string("Could not open a connection: ") + e.what()); closed(); }
@@ -244,6 +253,7 @@ void Transfer::acceptOffer(const std::string& offerCode, std::function<void(std:
         setup(std::move(codeReady));
         pc->onDataChannel([this](std::shared_ptr<rtc::DataChannel> channel) {
             if (channel->label() == "audio") attachAudio(channel);
+            else if (channel->label() == "live") attachLive(channel);
             else if (channel->label() == "files") attach(channel); // newer versions may open more channels
         });
         pc->setRemoteDescription(rtc::Description(sdp, rtc::Description::Type::Offer));
@@ -311,6 +321,26 @@ void Transfer::attachAudio(std::shared_ptr<rtc::DataChannel> channel)
         const auto& bytes = std::get<rtc::binary>(data);
         events.audio(bytes.data(), bytes.size());
     });
+}
+
+void Transfer::attachLive(std::shared_ptr<rtc::DataChannel> channel)
+{
+    std::lock_guard<std::mutex> guard(audioLock);
+    liveChannel = channel;
+    channel->onMessage([this](rtc::message_variant data) {
+        lastHeard = milliseconds();
+        if (!listening || !std::holds_alternative<rtc::binary>(data) || !events.pcm) return;
+        const auto& bytes = std::get<rtc::binary>(data);
+        events.pcm(bytes.data(), bytes.size());
+    });
+}
+
+bool Transfer::sendLive(const std::byte* data, size_t size, size_t maxBacklog)
+{
+    std::lock_guard<std::mutex> guard(audioLock);
+    if (!liveChannel || !liveChannel->isOpen() || liveChannel->bufferedAmount() > maxBacklog) return false;
+    try { liveChannel->send(data, size); return true; }
+    catch (const std::exception&) { return false; } // closing while streaming
 }
 
 bool Transfer::send(const std::string& control)

@@ -2,6 +2,7 @@
 #include "PluginProcessor.h"
 #include <juce_cryptography/juce_cryptography.h>
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <thread>
@@ -145,6 +146,42 @@ int main()
         }
         clip.deleteFile();
         mine.deleteFile();
+
+        // Live at equal rates is lossless: what the guest hears is sample for sample what went into the host.
+        guest.prepareToPlay(48000.0, 480);
+        std::vector<float> sent, got;
+        juce::Random noise(5);
+        const auto stream = [&](int blocks, bool signal)
+        {
+            auto next = std::chrono::steady_clock::now();
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::AudioBuffer<float> out(2, 480), in(2, 480);
+                for (int i = 0; i < 480; ++i)
+                    for (int ch = 0; ch < 2; ++ch) out.setSample(ch, i, signal ? noise.nextFloat() * 2.4f - 1.2f : 0.0f);
+                if (signal) sent.insert(sent.end(), out.getReadPointer(1), out.getReadPointer(1) + 480);
+                host.processBlock(out, midi);
+                in.clear();
+                guest.processBlock(in, midi);
+                got.insert(got.end(), in.getReadPointer(1), in.getReadPointer(1) + 480);
+                std::this_thread::sleep_until(next += std::chrono::milliseconds(10));
+            }
+        };
+        const auto lossless = [&]
+        {
+            const auto start = std::search(got.begin(), got.end(), sent.begin(), sent.begin() + 64);
+            return (size_t) (got.end() - start) >= sent.size() && std::equal(sent.begin(), sent.end(), start);
+        };
+        host.startLive();
+        CHECK(host.snapshot().live);
+        CHECK(waitFor([&] { return host.snapshot().theyAccept; }, 10));
+        stream(150, true);
+        stream(100, false);
+        CHECK(lossless()); // including peaks above full scale
+        CHECK(!host.snapshot().liveDropping);
+        host.stopLive();
+        CHECK(waitFor([&] { return !host.snapshot().live; }, 5));
+        CHECK(host.snapshot().takesWaiting == 0); // going live writes no file
     }
 
     // Audio-thread safety: the host calls reset() on transport start and must not drop the connection.

@@ -26,6 +26,8 @@ public:
         juce::String route;         // how the open connection travels, e.g. "Connected directly over IPv6"
         bool peerKnown = false, peerHasIPv6 = false; // read from the addresses in their connection description
         bool recording = false;
+        bool live = false;          // my input is being streamed, uncompressed
+        bool liveDropping = false;  // their connection cannot keep up
         double takeSeconds = 0.0;
         int takesWaiting = 0;       // recorded here and not yet confirmed by them
         bool theyAccept = false;    // they hear my preview and receive my takes
@@ -64,6 +66,8 @@ public:
     void respondToOffer(bool accept);
     void startRecording();
     void stopRecording();
+    void startLive();
+    void stopLive();
     void respondToLive(bool accept); // also used to stop listening
     bool canStream = true;           // false in the standalone app, which has no input
     void endSession();               // disconnect; the pairing stays saved
@@ -80,6 +84,7 @@ private:
     void lost();
     void attempt();
     void recordLoop();
+    void beginCapture(bool streaming);
     void stopThreads();
     void notePeer(const juce::String& theirCode);
 
@@ -96,6 +101,8 @@ private:
     live::Capture capture;
     live::Player player;
     live::PreviewDecoder preview {player};
+    live::LivePlayer stream;
+    std::atomic<bool> streaming {false}; // what is captured goes out live and is not written to a take
     std::atomic<double> hostRate {0.0};
     std::thread supervisor, recorder;
     std::atomic<bool> quit {false};

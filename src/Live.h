@@ -3,6 +3,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <opus.h>
 
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <functional>
@@ -162,6 +163,84 @@ private:
     std::atomic<double> sourceRate {0.0};
     std::atomic<bool> flushRequested {false};
     double position = 0.0; // audio thread only
+    bool playing = false;
+};
+
+// A live packet is the sender's sample rate as a 32-bit integer followed by interleaved stereo 32-bit floats, exactly
+// as they arrived at the plugin input.
+constexpr double liveCushionSeconds = 0.5;
+constexpr double liveMostSeconds = 1.5;    // further behind than this, playback jumps forward
+constexpr double liveBacklogSeconds = 2.0; // unsent audio beyond this is dropped by the sender
+
+// Network thread to audio thread. At the sender's sample rate the samples are added unaltered; the half-second cushion
+// absorbs network jitter and clock drift. At any other rate they are resampled with a windowed sinc.
+class LivePlayer
+{
+public:
+    void push(const std::byte* bytes, size_t size)
+    {
+        if (size < headerBytes + 2 * sizeof(float)) return;
+        uint32_t rate = 0;
+        std::memcpy(&rate, bytes, headerBytes);
+        if (rate < 8000 || rate > 384000) return;
+        if (sourceRate.exchange(rate) != rate) flush();
+        const auto count = (size - headerBytes) / (2 * sizeof(float));
+        const auto end = writeFrame.load();
+        if (end + count - readFrame.load() >= capacity) return;
+        for (size_t i = 0; i < count; ++i)
+            std::memcpy(&data[(size_t) ((end + i) % capacity) * 2], bytes + headerBytes + i * 2 * sizeof(float), 2 * sizeof(float));
+        writeFrame = end + count;
+    }
+
+    // Audio thread. Adds the incoming audio on top of what is already in the buffer.
+    void mix(juce::AudioBuffer<float>& buffer, double hostRate)
+    {
+        const auto end = writeFrame.load();
+        const double rate = sourceRate.load();
+        if (flushRequested.exchange(false)) { position = flushTo; playing = false; readFrame = position; }
+        if (hostRate <= 0.0 || rate <= 0.0) return;
+        const auto cushion = (uint64_t) (rate * liveCushionSeconds);
+        if (end - position > (uint64_t) (rate * liveMostSeconds)) position = end - cushion;
+        if (!playing)
+        {
+            if (end - position < cushion) return;
+            playing = true;
+            for (auto& r : resampler) r.reset();
+        }
+        const int channels = juce::jmin(2, buffer.getNumChannels());
+        const double ratio = rate / hostRate;
+        const bool direct = std::abs(rate - hostRate) < 0.5;
+        for (int done = 0; done < buffer.getNumSamples() && playing;)
+        {
+            const int wanted = juce::jmin(buffer.getNumSamples() - done, 512);
+            const auto needed = direct ? (uint64_t) wanted : (uint64_t) std::ceil(wanted * ratio) + 2;
+            if (end - position < needed || needed > scratchFrames) { playing = false; break; }
+            for (int ch = 0; ch < 2; ++ch)
+                for (uint64_t i = 0; i < needed; ++i) scratch[(size_t) ch][(size_t) i] = data[(size_t) ((position + i) % capacity) * 2 + (size_t) ch];
+            int used = wanted;
+            for (int ch = 0; ch < channels; ++ch)
+            {
+                if (direct) buffer.addFrom(ch, done, scratch[(size_t) ch].data(), wanted);
+                else used = resampler[ch].processAdding(ratio, scratch[(size_t) ch].data(), buffer.getWritePointer(ch, done), wanted, 1.0f);
+            }
+            position += (uint64_t) used;
+            done += wanted;
+        }
+        readFrame = position;
+    }
+
+    // Discards what has arrived so far, not what arrives after this call.
+    void flush() { flushTo = writeFrame.load(); flushRequested = true; }
+
+private:
+    static constexpr uint64_t capacity = 1 << 20, scratchFrames = 1 << 15;
+    std::vector<float> data = std::vector<float>((size_t) capacity * 2);
+    std::array<std::vector<float>, 2> scratch {std::vector<float>((size_t) scratchFrames), std::vector<float>((size_t) scratchFrames)};
+    juce::WindowedSincInterpolator resampler[2];
+    std::atomic<uint64_t> writeFrame {0}, readFrame {0}, flushTo {0};
+    std::atomic<uint32_t> sourceRate {0};
+    std::atomic<bool> flushRequested {false};
+    uint64_t position = 0; // audio thread only
     bool playing = false;
 };
 
