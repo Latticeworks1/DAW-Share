@@ -19,7 +19,13 @@ namespace
 constexpr size_t chunkBytes = 60 * 1024;          // below libdatachannel's default 64 KiB message limit
 constexpr size_t highWater = 8 * 1024 * 1024;     // sender pauses above this much buffered data
 constexpr size_t lowWater = 2 * 1024 * 1024;      // and resumes when it falls below this
+constexpr uint64_t largestTake = 3ull << 30;      // 30 minutes of 32-bit stereo at 192 kHz is 2.6 GiB
 const char* const codePrefix = "DS1.";
+
+int64_t milliseconds()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 std::filesystem::path fromUtf8(const std::string& path) { return std::filesystem::u8path(path); }
 
@@ -108,15 +114,43 @@ struct Transfer::Receive
     }
 };
 
-Transfer::Transfer(Events e, std::string dir) : events(std::move(e)), saveDirectory(std::move(dir)) {}
+Transfer::Transfer(Events e, std::string dir, Identity id)
+    : events(std::move(e)), saveDirectory(std::move(dir)), identity(std::move(id)) {}
 
 Transfer::~Transfer()
 {
     closing = true;
+    // Detach first: resetting waits for a callback in progress, after which none can reach this object.
+    if (pc) pc->resetCallbacks();
+    auto channel = files();
+    if (channel) channel->resetCallbacks();
+    {
+        std::lock_guard<std::mutex> guard(audioLock);
+        if (audioChannel) audioChannel->resetCallbacks();
+        if (liveChannel) liveChannel->resetCallbacks();
+    }
     drained.notify_all();
     if (sender.joinable()) sender.join();
-    if (dc) dc->close();
+    if (channel) channel->close();
+    {
+        std::lock_guard<std::mutex> guard(audioLock);
+        if (audioChannel) audioChannel->close();
+        if (liveChannel) liveChannel->close();
+    }
     if (pc) pc->close();
+}
+
+std::shared_ptr<rtc::DataChannel> Transfer::files() const
+{
+    std::lock_guard<std::mutex> guard(channelLock);
+    return dc;
+}
+
+void Transfer::closed()
+{
+    if (reportedClosed.exchange(true)) return;
+    drained.notify_all();
+    if (events.closed) events.closed();
 }
 
 std::string Transfer::encodeCode(const std::string& sdp) { return codePrefix + base64Encode(sdp); }
@@ -160,66 +194,110 @@ void Transfer::setup(std::function<void(std::string)> codeReady)
 {
     rtc::Configuration config;
     config.iceServers.emplace_back("stun.l.google.com:19302");
+    config.disableAutoNegotiation = true; // the local description is set here, with the saved credentials
+    if (identity.port != 0)
+    {
+        config.portRangeBegin = config.portRangeEnd = identity.port;
+        config.certificatePemFile = identity.certificatePem; // a PEM string is accepted as well as a path
+        config.keyPemFile = identity.keyPem;
+    }
     pc = std::make_shared<rtc::PeerConnection>(config);
 
     pc->onStateChange([this](rtc::PeerConnection::State state) {
         if (closing) return;
-        if (state == rtc::PeerConnection::State::Failed)
+        if (state == rtc::PeerConnection::State::Failed && !wasOpen)
             fail("Peer unreachable. A direct connection could not be established; no relay is used.");
-        else if (state == rtc::PeerConnection::State::Closed || state == rtc::PeerConnection::State::Disconnected)
-            { if (events.status) events.status("Disconnected"); }
+        if (state == rtc::PeerConnection::State::Failed || state == rtc::PeerConnection::State::Closed
+            || state == rtc::PeerConnection::State::Disconnected)
+            closed();
     });
 
     pc->onGatheringStateChange([this, codeReady](rtc::PeerConnection::GatheringState state) {
-        if (state != rtc::PeerConnection::GatheringState::Complete) return;
+        if (state != rtc::PeerConnection::GatheringState::Complete || !codeReady) return;
         if (auto description = pc->localDescription()) codeReady(encodeCode(std::string(*description)));
     });
 }
 
+namespace
+{
+rtc::LocalDescriptionInit credentials(const Transfer::Identity& identity)
+{
+    rtc::LocalDescriptionInit init;
+    if (!identity.ufrag.empty()) { init.iceUfrag = identity.ufrag; init.icePwd = identity.password; }
+    return init;
+}
+}
+
 void Transfer::createOffer(std::function<void(std::string)> codeReady)
 {
-    setup(std::move(codeReady));
-    attach(pc->createDataChannel("files"));
+    try
+    {
+        setup(std::move(codeReady));
+        attach(pc->createDataChannel("files"));
+        rtc::DataChannelInit unreliable;
+        unreliable.reliability.unordered = true;
+        unreliable.reliability.maxRetransmits = 0;
+        attachAudio(pc->createDataChannel("audio", unreliable));
+        attachLive(pc->createDataChannel("live"));
+        pc->setLocalDescription(rtc::Description::Type::Offer, credentials(identity));
+    }
+    catch (const std::exception& e) { fail(std::string("Could not open a connection: ") + e.what()); closed(); }
 }
 
 void Transfer::acceptOffer(const std::string& offerCode, std::function<void(std::string)> codeReady)
 {
     std::string sdp;
     if (!decodeCode(offerCode, sdp)) { fail("That is not a valid code."); return; }
-    setup(std::move(codeReady));
-    pc->onDataChannel([this](std::shared_ptr<rtc::DataChannel> channel) { attach(channel); });
-    pc->setRemoteDescription(rtc::Description(sdp, rtc::Description::Type::Offer));
+    try
+    {
+        setup(std::move(codeReady));
+        pc->onDataChannel([this](std::shared_ptr<rtc::DataChannel> channel) {
+            if (channel->label() == "audio") attachAudio(channel);
+            else if (channel->label() == "live") attachLive(channel);
+            else if (channel->label() == "files") attach(channel); // newer versions may open more channels
+        });
+        pc->setRemoteDescription(rtc::Description(sdp, rtc::Description::Type::Offer));
+        pc->setLocalDescription(rtc::Description::Type::Answer, credentials(identity));
+    }
+    catch (const std::exception& e) { fail(std::string("Could not open a connection: ") + e.what()); closed(); }
 }
 
 void Transfer::acceptAnswer(const std::string& answerCode)
 {
     std::string sdp;
     if (!pc || !decodeCode(answerCode, sdp)) { fail("That is not a valid code."); return; }
-    pc->setRemoteDescription(rtc::Description(sdp, rtc::Description::Type::Answer));
+    try { pc->setRemoteDescription(rtc::Description(sdp, rtc::Description::Type::Answer)); }
+    catch (const std::exception& e) { fail(std::string("That reply code cannot be used: ") + e.what()); }
 }
 
 void Transfer::attach(std::shared_ptr<rtc::DataChannel> channel)
 {
-    dc = channel;
-    dc->setBufferedAmountLowThreshold(lowWater);
-    dc->onBufferedAmountLow([this] { drained.notify_all(); });
-    dc->onOpen([this] {
+    { std::lock_guard<std::mutex> guard(channelLock); dc = channel; }
+    channel->setBufferedAmountLowThreshold(lowWater);
+    channel->onBufferedAmountLow([this] { drained.notify_all(); });
+    channel->onOpen([this] {
         rtc::Candidate local, remote;
         std::string route = "Connected";
         if (pc->getSelectedCandidatePair(&local, &remote))
         {
             route = "Connected directly";
             const auto address = remote.address();
-            route = "Connected directly";
             if (address) route += address->find(':') != std::string::npos ? " over IPv6" : " over IPv4";
         }
+        wasOpen = true;
+        lastHeard = milliseconds();
         if (events.status) events.status(route);
+        if (events.opened) events.opened();
     });
-    dc->onClosed([this] { drained.notify_all(); });
-    dc->onMessage([this](rtc::message_variant data) { onMessage(std::move(data)); });
+    channel->onClosed([this] { closed(); });
+    channel->onMessage([this](rtc::message_variant data) { onMessage(std::move(data)); });
 }
 
-bool Transfer::isOpen() const { return dc && dc->isOpen(); }
+bool Transfer::isOpen() const
+{
+    const auto channel = files();
+    return channel && channel->isOpen();
+}
 
 void Transfer::fail(const std::string& message)
 {
@@ -227,13 +305,80 @@ void Transfer::fail(const std::string& message)
     drained.notify_all();
 }
 
-void Transfer::sendFile(const std::string& path)
+void Transfer::ping() { send("P"); }
+
+int Transfer::silentMs() const { return peerPings && wasOpen ? (int) (milliseconds() - lastHeard.load()) : 0; }
+
+void Transfer::leave() { send("BYE"); }
+
+void Transfer::attachAudio(std::shared_ptr<rtc::DataChannel> channel)
 {
-    if (!isOpen()) { fail("Not connected."); return; }
-    if (sending.exchange(true)) { fail("A transfer is already in progress."); return; }
+    std::lock_guard<std::mutex> guard(audioLock);
+    audioChannel = channel;
+    channel->onMessage([this](rtc::message_variant data) {
+        lastHeard = milliseconds();
+        if (!listening || !std::holds_alternative<rtc::binary>(data) || !events.audio) return;
+        const auto& bytes = std::get<rtc::binary>(data);
+        events.audio(bytes.data(), bytes.size());
+    });
+}
+
+void Transfer::attachLive(std::shared_ptr<rtc::DataChannel> channel)
+{
+    std::lock_guard<std::mutex> guard(audioLock);
+    liveChannel = channel;
+    channel->onMessage([this](rtc::message_variant data) {
+        lastHeard = milliseconds();
+        if (!listening || !std::holds_alternative<rtc::binary>(data) || !events.pcm) return;
+        const auto& bytes = std::get<rtc::binary>(data);
+        events.pcm(bytes.data(), bytes.size());
+    });
+}
+
+bool Transfer::sendLive(const std::byte* data, size_t size, size_t maxBacklog)
+{
+    std::lock_guard<std::mutex> guard(audioLock);
+    if (!liveChannel || !liveChannel->isOpen() || liveChannel->bufferedAmount() > maxBacklog) return false;
+    try { liveChannel->send(data, size); return true; }
+    catch (const std::exception&) { return false; } // closing while streaming
+}
+
+bool Transfer::send(const std::string& control)
+{
+    const auto channel = files();
+    if (!channel || !channel->isOpen()) return false;
+    try { channel->send(control); return true; }
+    catch (const std::exception&) { return false; } // closed between the check and the send
+}
+
+void Transfer::startLive() { send("L"); }
+
+void Transfer::respondLive(bool accept)
+{
+    listening = accept;
+    takesClips = accept;
+    send(accept ? "LA" : "LR");
+}
+
+void Transfer::sendAudio(const std::byte* data, size_t size)
+{
+    std::lock_guard<std::mutex> guard(audioLock);
+    // A backlog means the link cannot keep up; dropping keeps the delay bounded.
+    if (!audioChannel || !audioChannel->isOpen() || audioChannel->bufferedAmount() > 32 * 1024) return;
+    try { audioChannel->send(data, size); }
+    catch (const std::exception&) {} // closing while streaming
+}
+
+void Transfer::sendFile(const std::string& path) { startSending(path, false); }
+bool Transfer::sendClip(const std::string& path) { return startSending(path, true); }
+
+bool Transfer::startSending(const std::string& path, bool clip)
+{
+    if (!isOpen()) { fail("Not connected."); return false; }
+    if (sending.exchange(true)) { fail("A transfer is already in progress."); return false; }
     // The flag is cleared as the previous sender's last action, so this join returns without waiting for a transfer.
     if (sender.joinable()) sender.join();
-    sender = std::thread([this, path] {
+    sender = std::thread([this, path, clip] {
         struct ClearFlag { std::atomic<bool>& flag; ~ClearFlag() { flag = false; } } clear {sending};
         std::ifstream in(fromUtf8(path), std::ios::binary | std::ios::ate);
         if (!in) { fail("Cannot read " + path); return; }
@@ -244,17 +389,22 @@ void Transfer::sendFile(const std::string& path)
             std::lock_guard<std::mutex> guard(lock);
             answer = Answer::pending;
         }
-        dc->send("H|" + std::to_string(total) + "|" + name);
+        const auto channel = files();
+        if (!send(std::string(clip ? "C|" : "H|") + std::to_string(total) + "|" + name)) return;
         if (events.status) events.status("Waiting for them to accept " + name);
         {
             std::unique_lock<std::mutex> guard(lock);
-            while (answer == Answer::pending && !closing && dc->isOpen())
+            while (answer == Answer::pending && !closing && channel->isOpen())
                 drained.wait_for(guard, std::chrono::milliseconds(200));
             if (answer != Answer::accepted)
             {
                 const bool declined = answer == Answer::declined;
                 guard.unlock();
-                if (declined) { if (events.status) events.status("They declined " + name); }
+                if (declined)
+                {
+                    if (events.status) events.status("They declined " + name);
+                    if (clip && events.delivered) events.delivered(name, false);
+                }
                 else if (!closing) fail("Connection lost before they answered.");
                 return;
             }
@@ -272,24 +422,35 @@ void Transfer::sendFile(const std::string& path)
             hash.add(buffer.data(), got);
             {
                 std::unique_lock<std::mutex> guard(lock);
-                drained.wait(guard, [this] { return closing || !dc->isOpen() || dc->bufferedAmount() < highWater; });
+                while (!closing && channel->isOpen() && channel->bufferedAmount() >= highWater)
+                    drained.wait_for(guard, std::chrono::milliseconds(200));
             }
-            if (closing || !dc->isOpen()) { fail("Connection lost during send."); return; }
-            dc->send(reinterpret_cast<const std::byte*>(buffer.data()), got);
+            if (closing) return;
+            bool delivered = channel->isOpen();
+            try { if (delivered) channel->send(reinterpret_cast<const std::byte*>(buffer.data()), got); }
+            catch (const std::exception&) { delivered = false; }
+            if (!delivered) { fail("Connection lost during send."); return; }
             sent += got;
             if (events.progress) events.progress(true, sent, total, name);
         }
-        dc->send("E|" + hash.finish());
-        if (events.status) events.status("Sent " + name);
+        if (send("E|" + hash.finish()) && events.status) events.status("Sent " + name);
     });
+    return true;
 }
 
 void Transfer::onMessage(rtc::message_variant data)
 {
+    lastHeard = milliseconds();
     if (std::holds_alternative<std::string>(data))
     {
         const auto& text = std::get<std::string>(data);
-        if (text == "A" || text == "R")
+        if (text == "P") peerPings = true;
+        else if (text == "BYE") { if (events.left) events.left(); }
+        else if (text.rfind("V|", 0) == 0 || text.rfind("X|", 0) == 0)
+        {
+            if (events.delivered) events.delivered(text.substr(2), text[0] == 'V');
+        }
+        else if (text == "A" || text == "R")
         {
             {
                 std::lock_guard<std::mutex> guard(lock);
@@ -297,7 +458,9 @@ void Transfer::onMessage(rtc::message_variant data)
             }
             drained.notify_all();
         }
-        else if (text.rfind("H|", 0) == 0)
+        else if (text == "L") { if (events.liveOffered) events.liveOffered(); else respondLive(false); }
+        else if (text == "LA" || text == "LR") { if (events.liveAnswered) events.liveAnswered(text == "LA"); }
+        else if (text.rfind("H|", 0) == 0 || text.rfind("C|", 0) == 0)
         {
             const auto bar = text.find('|', 2);
             if (bar == std::string::npos) { fail("Malformed header."); return; }
@@ -312,7 +475,13 @@ void Transfer::onMessage(rtc::message_variant data)
                 receive->total = total;
                 receive->name = name;
             }
-            if (events.offered) events.offered(name, total);
+            if (text[0] == 'C')
+            {
+                // Only WAV files of a clip's size go through without a prompt, and only while streaming is accepted.
+                const bool wav = name.size() > 4 && name.compare(name.size() - 4, 4, ".wav") == 0;
+                respond(takesClips && wav && total <= largestTake);
+            }
+            else if (events.offered) events.offered(name, total);
             else respond(false);
         }
         else if (text.rfind("E|", 0) == 0)
@@ -360,13 +529,13 @@ void Transfer::respond(bool accept)
         }
         else receive.reset();
     }
-    if (dc && dc->isOpen()) dc->send(std::string(accept ? "A" : "R"));
+    send(accept ? "A" : "R");
     if (!problem.empty()) fail(problem);
 }
 
 void Transfer::finishReceive(const std::string& hash)
 {
-    std::string path;
+    std::string path, name;
     bool ok = false;
     double rate = 0.0;
     {
@@ -377,10 +546,12 @@ void Transfer::finishReceive(const std::string& hash)
         ok = closed && receive->done == receive->total && receive->hash.finish() == hash;
         receive->complete = ok;
         path = receive->path;
+        name = receive->name;
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - receive->started).count();
         rate = seconds > 0 ? (double) receive->total / 1048576.0 / seconds : 0.0;
         receive.reset();
     }
+    send(std::string(ok ? "V|" : "X|") + name); // the sender keeps a take until this arrives
     if (ok)
     {
         if (events.received) events.received(path);

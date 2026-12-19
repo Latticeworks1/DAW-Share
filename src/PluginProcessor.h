@@ -1,21 +1,38 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
-#include "Rendezvous.h"
+#include "Live.h"
+#include "Pairing.h"
 #include "Transfer.h"
 
-// The processor owns the connection so a transfer continues while the host closes and reopens the editor.
+// The processor owns the session so that it continues while the host closes and reopens the editor. A session outlives
+// its connections: when one is lost, both sides keep making new ones from the saved pairing until they meet again or
+// this side disconnects. Connection callbacks only record what happened; the supervisor thread acts on it, so a
+// connection is never destroyed from one of its own callbacks.
 class ShareProcessor final : public juce::AudioProcessor
 {
 public:
+    enum class Phase { idle, awaitingReply, connecting, connected };
+
     struct SessionState
     {
+        Phase phase = Phase::idle;
+        bool hosting = false;
+        bool reconnecting = false;  // this pairing has been connected before
+        bool theyLeft = false;      // their last disconnect was deliberate
+        bool canReconnect = false;  // a saved pairing exists
         juce::String status, code, error, name, receivedPath;
         bool open = false, sending = false;
         uint64_t done = 0, total = 0;
-        juce::String room;          // short code shown by the host
-        bool serverFailed = false;  // fall back to the long pasted codes
         juce::String route;         // how the open connection travels, e.g. "Connected directly over IPv6"
         bool peerKnown = false, peerHasIPv6 = false; // read from the addresses in their connection description
+        bool recording = false;
+        bool live = false;          // my input is being streamed, uncompressed
+        bool liveDropping = false;  // their connection cannot keep up
+        double takeSeconds = 0.0;
+        int takesWaiting = 0;       // recorded here and not yet confirmed by them
+        bool theyAccept = false;    // they hear my preview and receive my takes
+        bool liveOffered = false, listening = false; // theirs
+        juce::StringArray clips;                  // received files, newest first
         juce::String offerName; // non-empty while a file is waiting to be accepted
         uint64_t offerSize = 0;
     };
@@ -23,7 +40,7 @@ public:
     ShareProcessor();
     ~ShareProcessor() override;
     const juce::String getName() const override { return "DAW Share"; }
-    void prepareToPlay(double, int) override {}
+    void prepareToPlay(double sampleRate, int) override { hostRate = sampleRate; }
     void releaseResources() override {}
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     bool isBusesLayoutSupported(const BusesLayout&) const override;
@@ -42,25 +59,52 @@ public:
 
     // Message thread only.
     void startHost();
-    void startJoin(const juce::String& offerCode);
+    void startJoin(const juce::String& offerCode); // the code of the saved pairing reconnects it
     void applyReply(const juce::String& answerCode);
-    // Short-code versions, used when a code server is configured.
-    void hostRoom();
-    void joinRoom(const juce::String& room);
+    void reconnect();                               // from the saved pairing, after this side disconnected
     void sendFile(const juce::File&);
     void respondToOffer(bool accept);
-    void endSession();
+    void startRecording();
+    void stopRecording();
+    void startLive();
+    void stopLive();
+    void respondToLive(bool accept); // also used to stop listening
+    bool canStream = true;           // false in the standalone app, which has no input
+    void endSession();               // disconnect; the pairing stays saved
     SessionState snapshot() const;
     static juce::File receiveFolder();
+    juce::File pairingFile = Pairing::defaultFile();
 
 private:
-    std::unique_ptr<Transfer> makeTransfer();
+    std::shared_ptr<Transfer> makeTransfer(const Transfer::Identity&);
+    std::shared_ptr<Transfer> link() const;
+    void startSupervisor();
+    void supervise();
+    void connected();
+    void lost();
+    void attempt();
+    void recordLoop();
+    void beginCapture(bool streaming);
+    void stopThreads();
+    void notePeer(const juce::String& theirCode);
+
     mutable std::mutex lock;
     SessionState state;
-    std::unique_ptr<Transfer> transfer;
-    juce::String waitForCode();
-    void notePeer(const juce::String& theirCode);
-    void serverProblem(const juce::String& message);
-    Rendezvous rendezvous; // declared after transfer so that it stops first
+    Pairing pairing;                    // guarded by lock
+    std::shared_ptr<Transfer> transfer; // guarded by lock; released only on the message, supervisor or recorder thread
+    int generation = 0;                 // of the current transfer; guarded by lock
+    bool openedFlag = false, closedFlag = false, asked = false, declined = false; // guarded by lock
+    juce::Array<juce::File> takes;      // waiting to be confirmed; guarded by lock
+    juce::String inFlight;              // the take being sent; guarded by lock
+    juce::int64 nextAttempt = 0, lastPing = 0, tryingSince = 0; // guarded by lock
+
+    live::Capture capture;
+    live::Player player;
+    live::PreviewDecoder preview {player};
+    live::LivePlayer stream;
+    std::atomic<bool> streaming {false}; // what is captured goes out live and is not written to a take
+    std::atomic<double> hostRate {0.0};
+    std::thread supervisor, recorder;
+    std::atomic<bool> quit {false};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareProcessor)
 };

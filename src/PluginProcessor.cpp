@@ -1,6 +1,24 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+namespace
+{
+constexpr int silenceLimitMs = 12000;  // nothing from them for this long means the connection is gone
+constexpr int pingEveryMs = 2000;
+constexpr int hostAttemptMs = 25000;   // the two sides retry at different periods so that their attempts overlap
+constexpr int guestAttemptMs = 15000;
+constexpr int explainAfterMs = 60000;
+const char* const unreachable = "Peer unreachable";
+
+juce::int64 now() { return juce::Time::currentTimeMillis(); }
+
+bool sameCode(const juce::String& a, const juce::String& b)
+{
+    std::string first, second;
+    return Transfer::decodeCode(a.toStdString(), first) && Transfer::decodeCode(b.toStdString(), second) && first == second;
+}
+}
+
 ShareProcessor::ShareProcessor() : AudioProcessor(BusesProperties()
     .withInput("Input", juce::AudioChannelSet::stereo(), true)
     .withOutput("Output", juce::AudioChannelSet::stereo(), true)) {}
@@ -20,7 +38,11 @@ void ShareProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     for (int channel = getTotalNumInputChannels(); channel < buffer.getNumChannels(); ++channel)
         buffer.clear(channel, 0, buffer.getNumSamples());
     midi.clear();
-    // Audio passes through; network and disk work never run here.
+    // The input passes through; network and disk work never run here. Capture comes before the mix, so the other
+    // side's audio is never recorded or sent back to them.
+    capture.push(buffer);
+    player.mix(buffer, hostRate);
+    stream.mix(buffer, hostRate);
 }
 
 void ShareProcessor::getStateInformation(juce::MemoryBlock& destination)
@@ -35,190 +57,522 @@ juce::File ShareProcessor::receiveFolder()
     return juce::File::getSpecialLocation(juce::File::userMusicDirectory).getChildFile("DAW Share");
 }
 
-std::unique_ptr<Transfer> ShareProcessor::makeTransfer()
+std::shared_ptr<Transfer> ShareProcessor::link() const
+{
+    std::lock_guard<std::mutex> guard(lock);
+    return transfer;
+}
+
+// Each callback checks that its connection is still the current one before it records anything.
+std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity& identity)
 {
     receiveFolder().createDirectory();
+    int mine = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        mine = ++generation;
+        openedFlag = closedFlag = asked = false;
+        state.theyAccept = state.liveOffered = false;
+        inFlight = {};
+    }
+    const auto record = [this, mine](std::function<void()> change)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (mine == generation) change();
+    };
     Transfer::Events events;
-    events.status = [this](const std::string& text)
+    events.status = [this, record](const std::string& text)
     {
-        std::lock_guard<std::mutex> guard(lock);
-        state.status = text;
-        if (juce::String(text).startsWith("Connected")) state.route = text;
+        record([&]
+        {
+            state.status = text;
+            if (juce::String(text).startsWith("Connected")) state.route = text;
+        });
     };
-    events.progress = [this](bool sending, uint64_t done, uint64_t total, const std::string& name)
+    events.progress = [this, record](bool sending, uint64_t done, uint64_t total, const std::string& name)
     {
-        std::lock_guard<std::mutex> guard(lock);
-        state.sending = sending; state.done = done; state.total = total; state.name = name;
+        record([&] { state.sending = sending; state.done = done; state.total = total; state.name = juce::String::fromUTF8(name.c_str()); });
     };
-    events.received = [this](const std::string& path)
+    events.received = [this, record](const std::string& path)
     {
-        std::lock_guard<std::mutex> guard(lock);
-        state.receivedPath = path; state.status = "Received " + juce::File(path).getFileName().toStdString();
+        record([&]
+        {
+            const auto file = juce::File(juce::String::fromUTF8(path.c_str()));
+            state.clips.insert(0, file.getFullPathName());
+            state.receivedPath = file.getFullPathName();
+            state.status = "Received " + file.getFileName();
+        });
     };
-    events.error = [this](const std::string& text) { std::lock_guard<std::mutex> guard(lock); state.error = text; };
-    events.offered = [this](const std::string& name, uint64_t size)
+    events.error = [this, record](const std::string& text)
     {
-        std::lock_guard<std::mutex> guard(lock);
-        state.offerName = juce::String::fromUTF8(name.c_str()); state.offerSize = size;
-        state.done = 0; state.total = 0; state.error = {};
+        record([&]
+        {
+            // While retrying, an unreachable peer is the expected state and not an error to report.
+            if (state.phase == Phase::connecting && juce::String(text).startsWith(unreachable)) return;
+            state.error = text;
+        });
     };
-    return std::make_unique<Transfer>(events, receiveFolder().getFullPathName().toStdString());
+    events.offered = [this, record](const std::string& name, uint64_t size)
+    {
+        record([&]
+        {
+            state.offerName = juce::String::fromUTF8(name.c_str()); state.offerSize = size;
+            state.done = 0; state.total = 0; state.error = {};
+        });
+    };
+    events.liveOffered = [this, record] { record([&] { state.liveOffered = true; }); };
+    events.liveAnswered = [this, record](bool accepted)
+    {
+        record([&]
+        {
+            state.theyAccept = accepted;
+            declined = !accepted;
+            state.status = accepted ? "They can hear you" : "They are not listening. Recordings stay in My takes.";
+        });
+    };
+    events.delivered = [this, record](const std::string& name, bool verified)
+    {
+        record([&]
+        {
+            const auto file = juce::String::fromUTF8(name.c_str());
+            if (file != inFlight) return;
+            inFlight = {};
+            for (int i = takes.size(); --i >= 0;)
+                if (takes[i].getFileName() == file) takes.remove(i);
+            state.status = verified ? "They have " + file : "They did not take " + file + ". It stays in My takes.";
+        });
+    };
+    events.audio = [this](const std::byte* data, size_t size) { preview.push(data, size); };
+    events.pcm = [this](const std::byte* data, size_t size) { stream.push(data, size); };
+    events.opened = [this, record] { record([&] { openedFlag = true; }); };
+    events.closed = [this, record] { record([&] { closedFlag = true; }); };
+    events.left = [this, record] { record([&] { state.theyLeft = true; closedFlag = true; }); };
+    return std::make_shared<Transfer>(events, receiveFolder().getFullPathName().toStdString(), identity);
+}
+
+void ShareProcessor::stopThreads()
+{
+    capture.active = false;
+    quit = true;
+    if (supervisor.joinable()) supervisor.join();
+    if (recorder.joinable()) recorder.join();
+    quit = false;
+    streaming = false;
 }
 
 void ShareProcessor::endSession()
 {
-    rendezvous.stop(); // its job uses the transfer
-    std::unique_ptr<Transfer> old;
+    stopThreads(); // the recorder thread closes a take in progress, so it is kept on disk
+    std::shared_ptr<Transfer> old;
     {
         std::lock_guard<std::mutex> guard(lock);
         old = std::move(transfer);
+        ++generation;
         state = {};
+        pairing = {};
+        takes.clear();
+        inFlight = {};
+        openedFlag = closedFlag = asked = declined = false;
     }
-    old.reset(); // Destroyed outside the lock: its callbacks take the lock.
+    if (old) old->leave();
+    old.reset(); // destroyed outside the lock: its callbacks take the lock
+    preview.reset();
+    stream.flush();
 }
 
 void ShareProcessor::startHost()
 {
     endSession();
-    auto fresh = makeTransfer();
-    auto* raw = fresh.get();
-    { std::lock_guard<std::mutex> guard(lock); transfer = std::move(fresh); state.status = "Creating code"; }
-    raw->createOffer([this](std::string code)
+    const auto identity = Pairing::newIdentity();
+    if (identity.port == 0)
     {
         std::lock_guard<std::mutex> guard(lock);
-        state.code = code; state.status = "Waiting for their reply code";
+        state.error = "Could not create a connection identity.";
+        return;
+    }
+    auto fresh = makeTransfer(identity);
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        transfer = fresh;
+        pairing.hosting = true;
+        pairing.me = identity;
+        state.hosting = true;
+        state.phase = Phase::awaitingReply;
+        state.status = "Creating code";
+    }
+    const int mine = generation;
+    fresh->createOffer([this, mine](std::string code)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (mine != generation) return;
+        state.code = pairing.myCode = code;
+        state.status = "Waiting for their reply code";
     });
+    startSupervisor();
 }
 
 void ShareProcessor::startJoin(const juce::String& offerCode)
 {
+    std::string sdp;
+    if (!Transfer::decodeCode(offerCode.toStdString(), sdp))
+    {
+        endSession();
+        std::lock_guard<std::mutex> guard(lock);
+        state.error = "That is not a valid code.";
+        return;
+    }
+    const auto saved = Pairing::load(pairingFile);
+    if (saved.usable() && !saved.hosting && sameCode(saved.theirCode, offerCode)) { reconnect(); return; }
+
     endSession();
+    const auto identity = Pairing::newIdentity();
     notePeer(offerCode);
-    auto fresh = makeTransfer();
-    auto* raw = fresh.get();
-    { std::lock_guard<std::mutex> guard(lock); transfer = std::move(fresh); state.status = "Creating reply code"; }
-    raw->acceptOffer(offerCode.toStdString(), [this](std::string code)
     {
         std::lock_guard<std::mutex> guard(lock);
-        state.code = code; state.status = "Send this reply code back";
-    });
+        pairing.me = identity;
+        pairing.theirCode = offerCode.trim();
+        state.phase = Phase::connecting;
+        state.status = "Creating reply code";
+    }
+    attempt();
+    startSupervisor();
 }
 
 void ShareProcessor::applyReply(const juce::String& answerCode)
 {
-    Transfer* active = nullptr;
+    std::string sdp;
+    const bool valid = Transfer::decodeCode(answerCode.toStdString(), sdp);
+    std::shared_ptr<Transfer> current;
     {
         std::lock_guard<std::mutex> guard(lock);
-        active = transfer.get();
-        if (active != nullptr) state.status = "Connecting";
+        if (!state.hosting || state.phase == Phase::idle || state.phase == Phase::connected) return;
+        if (!valid) { state.error = "That is not a valid code."; return; }
+        const bool first = state.phase == Phase::awaitingReply;
+        pairing.theirCode = answerCode.trim();
+        state.phase = Phase::connecting;
+        state.status = "Connecting";
+        state.error = {};
+        tryingSince = now();
+        nextAttempt = first ? now() + hostAttemptMs : now(); // a second paste starts over with the new code
+        if (first) current = transfer;
     }
     notePeer(answerCode);
-    if (active != nullptr) active->acceptAnswer(answerCode.toStdString());
+    if (current) current->acceptAnswer(answerCode.toStdString());
+}
+
+void ShareProcessor::reconnect()
+{
+    const auto saved = Pairing::load(pairingFile);
+    endSession();
+    if (!saved.usable())
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        state.error = "There is no saved connection. Exchange new codes.";
+        return;
+    }
+    notePeer(saved.theirCode);
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        pairing = saved;
+        state.hosting = saved.hosting;
+        state.reconnecting = true;
+        state.code = saved.myCode;
+        state.phase = Phase::connecting;
+        state.status = "Reconnecting";
+        tryingSince = now();
+        nextAttempt = now();
+    }
+    startSupervisor();
+}
+
+// Makes a new connection from what is already known about the other side.
+void ShareProcessor::attempt()
+{
+    std::shared_ptr<Transfer> old;
+    Pairing with;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        old = std::move(transfer);
+        ++generation;
+        with = pairing;
+        nextAttempt = now() + (with.hosting ? hostAttemptMs : guestAttemptMs);
+        if (tryingSince == 0) tryingSince = now();
+    }
+    old.reset(); // releases the UDP port for the new connection
+    auto fresh = makeTransfer(with.me);
+    int mine = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        transfer = fresh;
+        mine = generation;
+    }
+    if (with.hosting)
+    {
+        fresh->createOffer(nullptr);
+        fresh->acceptAnswer(with.theirCode.toStdString());
+    }
+    else
+    {
+        fresh->acceptOffer(with.theirCode.toStdString(), [this, mine](std::string code)
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (mine != generation || pairing.myCode.isNotEmpty()) return; // the first reply code stays valid
+            state.code = pairing.myCode = code;
+            state.status = "Send this reply code back";
+            nextAttempt = now() + guestAttemptMs;
+        });
+    }
+}
+
+void ShareProcessor::connected()
+{
+    Pairing save;
+    std::shared_ptr<Transfer> current;
+    bool listening = false;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        openedFlag = false;
+        state.phase = Phase::connected;
+        state.reconnecting = true;
+        state.theyLeft = false;
+        state.error = {};
+        tryingSince = 0;
+        save = pairing;
+        current = transfer;
+        listening = state.listening;
+    }
+    save.save(pairingFile);
+    if (listening && current) current->respondLive(true); // consent carries over to the same paired machine
+}
+
+void ShareProcessor::lost()
+{
+    std::shared_ptr<Transfer> old;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        old = std::move(transfer);
+        ++generation;
+        closedFlag = openedFlag = asked = false;
+        state.phase = Phase::connecting;
+        state.status = state.theyLeft ? "They left. Waiting for them to come back." : "Connection lost. Reconnecting.";
+        state.theyAccept = state.liveOffered = state.sending = false;
+        state.offerName = state.route = {};
+        state.done = state.total = 0;
+        inFlight = {};
+        tryingSince = now();
+        nextAttempt = now() + 500;
+    }
+    old.reset();
+    preview.reset();
+    stream.flush();
+}
+
+void ShareProcessor::startSupervisor()
+{
+    if (!supervisor.joinable()) supervisor = std::thread([this] { supervise(); });
+}
+
+void ShareProcessor::supervise()
+{
+    while (!quit)
+    {
+        juce::Thread::sleep(50);
+        std::shared_ptr<Transfer> current;
+        Phase phase;
+        bool opened, closed, offered, listening;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            current = transfer;
+            phase = state.phase;
+            opened = openedFlag;
+            closed = closedFlag;
+            offered = state.liveOffered;
+            listening = state.listening;
+        }
+        if (opened && phase != Phase::connected) { connected(); continue; }
+        if (phase == Phase::connected)
+        {
+            if (closed || (current && current->silentMs() > silenceLimitMs)) { current.reset(); lost(); continue; }
+            if (offered && listening && current)
+            {
+                { std::lock_guard<std::mutex> guard(lock); state.liveOffered = false; }
+                current->respondLive(true);
+            }
+            if (current && now() - lastPing >= pingEveryMs) { lastPing = now(); current->ping(); }
+        }
+        else if (phase == Phase::connecting)
+        {
+            bool due = false;
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                if (closed) { closedFlag = false; nextAttempt = juce::jmin(nextAttempt, now() + 2000); }
+                // The first reply code must exist before the connection that produces it may be replaced.
+                due = now() >= nextAttempt && (pairing.hosting || pairing.myCode.isNotEmpty() || !transfer);
+                if (tryingSince != 0 && now() - tryingSince > explainAfterMs)
+                    state.status = "Still trying. Both of you need IPv6, or routers that allow a direct connection.";
+            }
+            if (due) { current.reset(); attempt(); }
+        }
+    }
 }
 
 void ShareProcessor::sendFile(const juce::File& file)
 {
-    Transfer* active = nullptr;
-    { std::lock_guard<std::mutex> guard(lock); active = transfer.get(); }
-    if (active != nullptr) active->sendFile(file.getFullPathName().toStdString());
+    if (auto current = link()) current->sendFile(file.getFullPathName().toStdString());
 }
 
 void ShareProcessor::respondToOffer(bool accept)
 {
-    Transfer* active = nullptr;
+    std::shared_ptr<Transfer> current;
     {
         std::lock_guard<std::mutex> guard(lock);
-        active = transfer.get();
+        current = transfer;
         state.offerName = {};
         state.status = accept ? "Receiving" : "Declined";
     }
-    if (active != nullptr) active->respond(accept);
+    if (current) current->respond(accept);
 }
 
-juce::String ShareProcessor::waitForCode()
+void ShareProcessor::respondToLive(bool accept)
 {
-    for (int i = 0; i < 400 && !rendezvous.stopped(); ++i)
+    std::shared_ptr<Transfer> current;
     {
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            if (state.code.isNotEmpty() || state.error.isNotEmpty()) return state.code;
-        }
-        juce::Thread::sleep(50);
+        std::lock_guard<std::mutex> guard(lock);
+        current = transfer;
+        state.liveOffered = false; state.listening = accept;
+        state.status = accept ? "Listening" : "Not listening";
     }
-    return {};
+    if (!accept) { preview.reset(); stream.flush(); }
+    if (current) current->respondLive(accept);
 }
 
-void ShareProcessor::serverProblem(const juce::String& message)
-{
-    if (rendezvous.stopped()) return;
-    std::lock_guard<std::mutex> guard(lock);
-    state.serverFailed = true;
-    state.status = message;
-}
+void ShareProcessor::startRecording() { beginCapture(false); }
+void ShareProcessor::startLive() { beginCapture(true); }
 
-void ShareProcessor::hostRoom()
+void ShareProcessor::beginCapture(bool live)
 {
-    startHost();
-    rendezvous.start([this]
     {
-        const auto offer = waitForCode();
-        if (offer.isEmpty()) return;
-        const auto created = rendezvous.request("/rooms", offer);
-        const auto room = juce::JSON::parse(created.body)["room"].toString();
-        if (created.status != 201 || room.isEmpty()) return serverProblem("The code server did not answer. Use the long code.");
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            state.room = room; state.status = "Waiting for them to enter the code";
-        }
-        for (int failures = 0; !rendezvous.stopped();)
-        {
-            const auto reply = rendezvous.request("/rooms/" + room + "/answer");
-            if (reply.status == 200) return applyReply(juce::JSON::parse(reply.body)["code"].toString());
-            if (reply.status == 204) { failures = 0; continue; }
-            if (reply.status == 404) return serverProblem("The code expired. Press Host for a new one.");
-            if (++failures >= 3) return serverProblem("Lost the code server. Press Host to try again.");
-            juce::Thread::sleep(1000);
-        }
-    });
+        std::lock_guard<std::mutex> guard(lock);
+        if (!canStream || state.phase == Phase::idle || state.phase == Phase::awaitingReply || state.recording || state.live) return;
+        if (hostRate <= 0.0) { state.error = "Start audio in your DAW first."; return; }
+        (live ? state.live : state.recording) = true;
+        streaming = live;
+        state.liveDropping = false;
+        state.takeSeconds = 0.0;
+        state.error = {};
+        declined = asked = false;
+    }
+    if (!recorder.joinable()) recorder = std::thread([this] { recordLoop(); });
+    capture.active = true;
 }
 
-void ShareProcessor::joinRoom(const juce::String& typed)
+void ShareProcessor::stopRecording() { capture.active = false; }
+void ShareProcessor::stopLive() { capture.active = false; }
+
+// Writes what the audio thread captured to the take, sends the preview, and delivers finished takes in order.
+void ShareProcessor::recordLoop()
 {
-    endSession();
-    const auto room = typed.toUpperCase().retainCharacters("ABCDEFGHJKMNPQRSTUVWXYZ23456789");
-    if (room.length() != 6) { std::lock_guard<std::mutex> guard(lock); state.error = "The code is six letters and numbers."; return; }
-    { std::lock_guard<std::mutex> guard(lock); state.status = "Looking up the code"; }
-    rendezvous.start([this, room]
+    live::TakeRecorder take(receiveFolder().getChildFile("My takes"));
+    live::PreviewEncoder encoder;
+    std::vector<float> frames((size_t) live::blockFrames * 2);
+    std::vector<std::byte> packet;
+    juce::int64 droppedAt = 0;
+    const auto finish = [&]
     {
-        const auto found = rendezvous.request("/rooms/" + room);
-        if (rendezvous.stopped()) return;
-        if (found.status != 200)
+        const auto file = take.close();
+        encoder.reset();
+        std::lock_guard<std::mutex> guard(lock);
+        state.recording = capture.active;
+        if (file == juce::File()) { state.status = "Nothing was recorded. Is your DAW playing audio through the plugin?"; return; }
+        takes.add(file);
+        state.status = "Saved " + file.getFileName();
+    };
+    while (!quit)
+    {
+        const bool on = capture.active;
+        const double rate = hostRate;
+        std::shared_ptr<Transfer> current;
+        bool listening = false;
         {
             std::lock_guard<std::mutex> guard(lock);
-            state.status = {};
-            state.error = found.status == 404 ? "No such code. Check it, or ask for a new one."
-                        : found.status == 409 ? "That code has already been used."
-                        : "The code server did not answer.";
-            return;
+            current = transfer;
+            listening = state.phase == Phase::connected && state.theyAccept;
         }
-        Transfer* active = nullptr;
+        while (capture.ready() >= (on ? live::blockFrames : 1) && !quit)
         {
-            auto fresh = makeTransfer();
-            active = fresh.get();
-            std::lock_guard<std::mutex> guard(lock);
-            transfer = std::move(fresh); state.status = "Connecting";
+            const int count = capture.pop(frames.data(), live::blockFrames);
+            if (streaming)
+            {
+                if (!listening || !current) continue;
+                const auto wireRate = (uint32_t) std::llround(rate);
+                packet.resize(live::headerBytes + (size_t) count * 2 * sizeof(float));
+                std::memcpy(packet.data(), &wireRate, live::headerBytes);
+                std::memcpy(packet.data() + live::headerBytes, frames.data(), packet.size() - live::headerBytes);
+                if (!current->sendLive(packet.data(), packet.size(), (size_t) (rate * 2 * sizeof(float) * live::liveBacklogSeconds)))
+                    droppedAt = now();
+                continue;
+            }
+            if (take.isOpen() && std::abs(take.sampleRate() - rate) > 0.5) finish(); // the project rate changed
+            if (!take.add(frames.data(), count, rate))
+            {
+                capture.active = false;
+                std::lock_guard<std::mutex> guard(lock);
+                state.error = "Could not write the take to disk.";
+                break;
+            }
+            if (on && listening && current)
+                encoder.push(frames.data(), count, rate, [&](const std::byte* data, size_t size) { current->sendAudio(data, size); });
         }
-        const auto theirs = juce::JSON::parse(found.body)["code"].toString();
-        notePeer(theirs);
-        active->acceptOffer(theirs.toStdString(), [this](std::string code)
+        if (streaming)
         {
             std::lock_guard<std::mutex> guard(lock);
-            state.code = code;
-        });
-        const auto answer = waitForCode();
-        if (answer.isNotEmpty() && rendezvous.request("/rooms/" + room + "/answer", answer).status != 204)
-            serverProblem("Could not send the reply. Ask for a new code.");
-    });
+            state.liveDropping = droppedAt != 0 && now() - droppedAt < 2000;
+            if (!on && capture.ready() == 0 && !capture.active)
+            {
+                streaming = false;
+                state.live = state.liveDropping = false;
+                state.status = "Live ended";
+            }
+        }
+        else if (!on && take.isOpen()) finish();
+        else if (!on)
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (state.recording && !capture.active) { state.recording = false; state.status = "Nothing was recorded. Is your DAW playing audio through the plugin?"; }
+        }
+        if (take.seconds() >= live::longestTakeSeconds) capture.active = false;
+
+        bool ask = false;
+        juce::File next;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            state.takeSeconds = take.isOpen() ? take.seconds() : state.takeSeconds;
+            if (state.phase == Phase::connected && current && current == transfer)
+            {
+                if (!state.theyAccept && !asked && !declined && (capture.active || !takes.isEmpty())) ask = asked = true;
+                if (state.theyAccept && inFlight.isEmpty() && !takes.isEmpty() && !current->isSending())
+                {
+                    next = takes.getFirst();
+                    if (next.existsAsFile()) inFlight = next.getFileName();
+                    else { takes.remove(0); next = juce::File(); }
+                }
+            }
+        }
+        if (ask) current->startLive();
+        if (next != juce::File() && !current->sendClip(next.getFullPathName().toStdString()))
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            inFlight = {};
+        }
+        juce::Thread::sleep(4);
+    }
+    // The session is ending: what is still queued is written, so the take stays on disk.
+    while (capture.ready() > 0)
+    {
+        const int count = capture.pop(frames.data(), live::blockFrames);
+        if (take.isOpen()) take.add(frames.data(), count, take.sampleRate());
+    }
+    take.close();
 }
 
 void ShareProcessor::notePeer(const juce::String& theirCode)
@@ -239,9 +593,12 @@ void ShareProcessor::notePeer(const juce::String& theirCode)
 
 ShareProcessor::SessionState ShareProcessor::snapshot() const
 {
+    const bool saved = pairingFile.existsAsFile();
     std::lock_guard<std::mutex> guard(lock);
     auto copy = state;
-    copy.open = transfer && transfer->isOpen();
+    copy.open = state.phase == Phase::connected && transfer && transfer->isOpen();
+    copy.takesWaiting = takes.size();
+    copy.canReconnect = saved;
     return copy;
 }
 

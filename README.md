@@ -20,31 +20,28 @@ Then restart your DAW (or rescan plugins) and load **DAW Share**. On Windows you
 
 ## Use
 
-1. One person presses Host and reads out the six-character code.
-2. The other presses Join, types the code and presses Connect. Both windows then show a direct connection.
-3. Either side presses Send file (or drops a file on the window). The other side sees the name, type and size and chooses Accept or Decline; nothing is written before Accept. The type is read from the file extension. Accepted files are saved in `~/Music/DAW Share` and appear under a DRAG TO TRACK handle.
+1. One person presses Host: new code and sends the code to the other person, for example in a chat message.
+2. The other presses Join: paste code, copies that code, presses Paste code and connect, and sends the reply code back.
+3. The host copies the reply code and presses Paste reply code. Both windows then show a direct connection.
+4. Either side presses Send file (or drops a file on the window). The other side sees the name, type and size and chooses Accept or Decline; nothing is written before Accept. Accepted files are saved in `~/Music/DAW Share` and appear under a DRAG TO TRACK handle.
 
-A small indicator shows whether the other side offered an IPv6 address and which family the link uses. A code works once and expires after ten minutes. The code server in `server/` only swaps the two connection descriptions, which include both public IP addresses, and keeps them in memory; files never pass through it. The connection is encrypted by DTLS, each file is verified with SHA-256, data beyond the announced size is rejected, and file names from the wire are reduced to a plain name. If the server cannot be reached, the host window shows the long code instead; the joining side needs the server unless the build has it disabled. Build with `-DDAW_SHARE_SERVER=` to use only those.
+The codes are exchanged once. If either side quits, disconnects or loses the network, both reconnect from the saved pairing: leave the window open, or press Reconnect later. Pasting the original code again also works. Each side keeps its own certificate and the other side's description in `pairing.json` in the user application data folder, and only the paired machine can reconnect. A change of public address on both sides requires new codes.
 
-If a direct path cannot be found (for example both peers sit behind symmetric NAT) the window reports that the peer is unreachable. No relay is configured. IPv6 is used when both machines have it, and the status line shows which family the connection took.
+## Go live
 
-## About
+Put the plugin last on the master bus and press Go live. The other person accepts once and then hears your output until you press Stop live, with no time limit and no file written. The audio is uncompressed 32-bit float stereo at your project's sample rate, about 3.1 Mbit/s at 48 kHz, on a channel that resends lost packets. When both sides run at the same sample rate the samples arrive unaltered; otherwise they are resampled with a windowed sinc. Playback runs half a second or more behind. If the connection cannot carry the stream, the sender's window says that audio is being dropped. Both people need 0.5.0.
 
-Direct file transfer between two people from inside a DAW. Builds VST3 and Standalone with JUCE 8; macOS also builds AU. Files travel peer to peer over a WebRTC data channel (libdatachannel, STUN only). There is no account, no cloud storage and no relay, so the only size limit is free disk space.
+## Record and send
 
-## Manual install
+Put the plugin on the master bus (or on the one track you want heard), press Record, play, and press Stop and send. The other person accepts once, then hears a lower-quality preview while you record and receives the full recording (32-bit float WAV) when you stop. Your copies stay in `~/Music/DAW Share/My takes`, and a take that cannot be delivered waits there until the connection returns. A take is limited to 30 minutes. The preview is for listening, not for playing together, because of the network and buffering delay. The standalone app can listen but cannot record. Both people need 0.5.0.
 
-Zips for copying by hand: [Windows](https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-windows.zip), [Mac, M1 or newer](https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-macOS-arm64.zip), [Intel Mac](https://github.com/Latticeworks1/DAW-Share/releases/latest/download/DAW-Share-macOS-x86_64.zip). Older versions are on the [releases page](https://github.com/Latticeworks1/DAW-Share/releases). Both people need version 0.4.0 or later to use short codes.
+## Connection
 
-For a manually unzipped macOS build, clear the quarantine flag:
-
-```sh
-xattr -cr "DAW Share.app" "DAW Share.vst3" "DAW Share.component"
-```
+No server holds your codes or files; the only outside service is a public STUN server, which reports your public address. The codes include your public IP addresses. The connection is encrypted by DTLS, each file is verified with SHA-256, data beyond the announced size is rejected, and file names from the other side are reduced to a plain name. A direct path is required: IPv6 on both machines is the usual way, and some routers allow it over IPv4. If no path exists the window keeps trying and says so.
 
 ## Build
 
-Requires CMake 3.22+, a C++17 toolchain, JUCE 8.0.15, libdatachannel and OpenSSL 3 (linked statically).
+Requires CMake 3.22+, a C++17 toolchain, JUCE 8.0.15, libdatachannel, Opus and OpenSSL 3 (linked statically).
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
@@ -61,6 +58,8 @@ Without the two source-directory options CMake fetches the pinned releases. On m
 - `src/Transfer.*`: connection setup after libdatachannel's copy-paste example, pasted-code encoding, chunked sending with backpressure, incremental SHA-256, receiving to disk.
 - `src/PluginProcessor.*`: audio passthrough, plus ownership of the connection so a transfer survives the host closing and reopening the editor. Network and disk work never run in `processBlock`.
 - `src/PluginEditor.*`: native interface (no web view).
+- `src/Live.h`: capture, take recording and the Opus preview.
+- `src/Pairing.h`: the saved identity and descriptions used to reconnect.
 - `tests/transfer_test.cpp`: two peers in one process exchange codes and move a generated file; pass a size in MiB as the first argument.
 - `tests/processor_test.cpp`: two processors driven through the editor's calls, including a host `reset()` during an open connection.
 
@@ -69,4 +68,4 @@ Without the two source-directory options CMake fetches the pinned releases. On m
 - One file is sent at a time per direction; there is no resume after a dropped connection.
 - File types are not inspected or restricted, so accept only files you expect.
 - A transfer ends if the DAW unloads the plugin instance or the app quits.
-- Measured on one machine over loopback: 200 MiB at about 28 MiB/s and 2 GiB at about 23 MiB/s. Windows builds are tested in CI on one runner. Transfers between two real networks, Linux and use inside a running DAW are untested.
+- Measured on one machine over loopback: 200 MiB at about 28 MiB/s and 2 GiB at about 23 MiB/s. Windows and macOS builds are tested in CI. Transfers between two real networks and use inside a running DAW are untested.
