@@ -773,7 +773,7 @@ void ShareEditor::layOutReceived(juce::Rectangle<int>& area, int spare)
     area.removeFromBottom(8);
     receivedHeading.setBounds(area.removeFromBottom(16));
     area.removeFromBottom(juce::jmin(margin, gap + juce::jmax(0, spare - 32 - 16 - 8 - gap)));
-    receivedHeading.setText(shown < count ? "Received. Drag onto a track. Enlarge the window for " + juce::String(count - shown) + " more." : juce::String("Received. Drag a file onto a track."), juce::dontSendNotification);
+    receivedHeading.setText(shown < count ? "Drag onto a track. Enlarge the window for " + juce::String(count - shown) + " more." : juce::String("Drag a file onto a track."), juce::dontSendNotification);
     const int each = juce::jmin(190, (juce::jmin(560, area.getWidth()) - (across - 1) * gap) / across);
     int index = 0;
     for (auto& handle : drags)

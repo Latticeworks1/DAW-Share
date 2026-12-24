@@ -72,6 +72,12 @@ public:
             style::colour(openButton, style::control);
             openButton.onClick = [this, plays] { if (plays) panel.play(url, title); else panel.open(url); };
             addAndMakeVisible(openButton);
+            showJob();
+            if (LinkAudio::suits(url) || job.stage != LinkAudio::Stage::none)
+            {
+                saveButton.onClick = [this] { saveOrCancel(); };
+                addAndMakeVisible(saveButton);
+            }
         }
         if (message.mine)
         {
@@ -120,15 +126,40 @@ public:
             pictureArea = cardArea.withHeight(pictureHeight);
             titleArea = {10, y + pictureHeight + 10, cardWidth - 20, titleHeight};
             hostArea = {10, titleArea.getBottom() + 10, cardWidth - 20, 24};
+            if (saveButton.isVisible())
+            {
+                // Two buttons and the site do not fit in one row, so the site stands under the title.
+                hostArea = {10, titleArea.getBottom() + 2, cardWidth - 20, 16};
+                noteArea = hostArea.translated(0, 16 + 4).withHeight(0);
+                if (const auto words = note(); words.isNotEmpty())
+                {
+                    juce::AttributedString s(words);
+                    s.setFont(face(11.0f));
+                    s.setColour(job.stage == LinkAudio::Stage::failed ? danger : text);
+                    s.setWordWrap(juce::AttributedString::byWord);
+                    noted.createLayout(s, (float) noteArea.getWidth());
+                    noteArea.setHeight((int) std::ceil(noted.getHeight()));
+                }
+                buttonArea = {10, noteArea.getBottom() + (noteArea.isEmpty() ? 6 : 10), cardWidth - 20, 28};
+                cardArea.setBottom(buttonArea.getBottom() + 10);
+            }
             y = cardArea.getBottom();
         }
         if (message.mine)
         {
             textArea.setX(width - textArea.getWidth());
             const int shift = width - cardArea.getWidth();
-            for (auto* area : {&cardArea, &pictureArea, &titleArea, &hostArea}) area->translate(shift, 0);
+            for (auto* area : {&cardArea, &pictureArea, &titleArea, &hostArea, &noteArea, &buttonArea}) area->translate(shift, 0);
         }
-        if (url.isNotEmpty()) openButton.setBounds(hostArea.removeFromRight(68).expanded(0, 2));
+        if (saveButton.isVisible())
+        {
+            constexpr int inside = (int) glass::swell;
+            auto row = buttonArea.expanded(inside);
+            openButton.setBounds(row.removeFromLeft(64 + 2 * inside));
+            row.removeFromLeft(8 - 2 * inside);
+            saveButton.setBounds(row.removeFromLeft(100 + 2 * inside));
+        }
+        else if (url.isNotEmpty()) openButton.setBounds(hostArea.removeFromRight(68).expanded(0, 2));
         if (state.isNotEmpty())
         {
             stateArea = {0, y + 2, width, 20};
@@ -168,6 +199,7 @@ public:
             g.setColour(muted);
             g.setFont(face(11.0f));
             g.drawText(chat::host(url), hostArea.withTrimmedRight(8), juce::Justification::centredLeft, true); // where it really leads
+            if (! noteArea.isEmpty()) noted.draw(g, noteArea.toFloat());
             g.setColour(hairline);
             g.strokePath(shape, juce::PathStrokeType(1.0f));
         }
@@ -194,7 +226,49 @@ public:
         else if (pictureArea.contains(event.getPosition())) openButton.triggerClick();
     }
 
+    // How far saving has come. Only this changes many times a second, so the conversation is not laid out again for it.
+    void tick() { if (saveButton.isVisible() && job.busy()) showJob(); }
+
 private:
+    void saveOrCancel()
+    {
+        using Stage = LinkAudio::Stage;
+        auto& audio = panel.share.linkAudio;
+        if (job.stage == Stage::saved && job.file.existsAsFile()) job.file.revealToUser();
+        else if (job.stage == Stage::needsTool) audio.getTool(url);
+        else if (job.busy()) audio.cancel(url);
+        else audio.save(url, title);
+    }
+
+    void showJob()
+    {
+        using Stage = LinkAudio::Stage;
+        job = panel.share.linkAudio.look(url);
+        const auto percent = job.part < 0 ? juce::String() : " " + juce::String(juce::roundToInt(job.part * 100.0f)) + "%";
+        saveButton.setButtonText(job.busy() ? "Cancel" + percent : job.stage == Stage::needsTool ? "Get yt-dlp"
+                                 : job.stage == Stage::failed ? "Try Again" : job.stage == Stage::saved ? "Show File" : "Save Audio");
+        saveButton.setTitle(saveButton.getButtonText() + ": " + title);
+        style::colour(saveButton, style::control);
+    }
+
+    juce::String note() const
+    {
+        using Stage = LinkAudio::Stage;
+        switch (job.stage)
+        {
+            case Stage::waiting: return "Waiting for the one before it.";
+            case Stage::looking: return juce::String::fromUTF8("Getting ready\xe2\x80\xa6");
+            case Stage::needsTool: return "This needs yt-dlp, a separate free program: " + juce::String(juce::jmax(1, juce::roundToInt((double) job.size / 1.0e6))) + " MB from github.com/yt-dlp.";
+            case Stage::fetchingTool: return juce::String::fromUTF8("Getting yt-dlp\xe2\x80\xa6");
+            case Stage::saving: return juce::String::fromUTF8("Saving the audio\xe2\x80\xa6");
+            case Stage::converting: return juce::String::fromUTF8("Making a WAV\xe2\x80\xa6");
+            case Stage::saved: return "Saved. Drag it from the window onto a track.";
+            case Stage::failed: return "Not saved. " + job.problem;
+            case Stage::none: break;
+        }
+        return {};
+    }
+
     juce::AttributedString styled(const juce::String& words) const
     {
         juce::AttributedString s;
@@ -240,6 +314,8 @@ private:
         if (target.isNotEmpty())
         {
             menu.addItem("Copy Link", [target] { juce::SystemClipboard::copyTextToClipboard(target); });
+            menu.addItem("Save Audio", ! panel.share.linkAudio.look(target).busy(), false,
+                         [safe = juce::Component::SafePointer<ChatPanel>(&panel), target] { if (safe != nullptr) safe->share.linkAudio.save(target, {}); });
             menu.addItem("Open Link in Browser", [target] { juce::URL::createWithoutParsing(target).launchInDefaultBrowser(); });
         }
         menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition());
@@ -249,12 +325,13 @@ private:
     const chat::Message message;
     std::vector<chat::Link> links;
     juce::AttributedString said;
-    juce::TextLayout layout, name;
+    juce::TextLayout layout, name, noted;
     juce::Colour ink;
     juce::String url, title, state;
     bool video = false;
-    juce::Rectangle<int> textArea, cardArea, pictureArea, titleArea, hostArea, stateArea;
-    glass::Button openButton, again;
+    juce::Rectangle<int> textArea, cardArea, pictureArea, titleArea, hostArea, noteArea, buttonArea, stateArea;
+    LinkAudio::Job job;
+    glass::Button openButton, saveButton, again;
 };
 
 bool ChatPanel::canPlay()
@@ -373,7 +450,9 @@ void ChatPanel::update(const ShareProcessor::SessionState& s)
         entry.setEnabled(can);
         sendButton.setEnabled(can && entry.getText().trim().isNotEmpty());
     }
-    if (s.chatVersion != shownVersion) { shownVersion = s.chatVersion; rebuild(atEnd()); }
+    const int saving = share.linkAudio.version();
+    if (s.chatVersion != shownVersion || saving != shownSaving) { shownVersion = s.chatVersion; shownSaving = saving; rebuild(atEnd()); }
+    else for (auto& bubble : bubbles) bubble->tick();
     if (s.chatUnread > 0 && isShowing()) share.readChat();
 }
 

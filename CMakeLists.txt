@@ -89,7 +89,7 @@ juce_add_plugin(DawShare
     IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE NEEDS_WEBVIEW2 TRUE)
-target_sources(DawShare PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/ChatPanel.cpp src/Glass.cpp src/Backdrop.cpp src/Transfer.cpp)
+target_sources(DawShare PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/ChatPanel.cpp src/Glass.cpp src/Backdrop.cpp src/LinkAudio.cpp src/Transfer.cpp)
 target_include_directories(DawShare PRIVATE src)
 target_compile_definitions(DawShare PUBLIC JUCE_WEB_BROWSER=1 JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(DawShare PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto Opus::opus juce::juce_audio_utils
@@ -112,8 +112,15 @@ if(BUILD_TESTING)
     target_link_libraries(TimelineTest PRIVATE Opus::opus juce::juce_audio_utils juce::juce_recommended_config_flags)
     add_test(NAME timeline COMMAND TimelineTest)
 
+    juce_add_console_app(LinkAudioTest PRODUCT_NAME "Link Audio Test")
+    target_sources(LinkAudioTest PRIVATE tests/link_audio_test.cpp src/LinkAudio.cpp)
+    target_include_directories(LinkAudioTest PRIVATE src)
+    target_compile_definitions(LinkAudioTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 DAW_SHARE_SERVER="")
+    target_link_libraries(LinkAudioTest PRIVATE Opus::opus OpenSSL::Crypto juce::juce_audio_utils juce::juce_recommended_config_flags)
+    add_test(NAME link_audio COMMAND LinkAudioTest)
+
     juce_add_console_app(ProcessorTest PRODUCT_NAME "Processor Test" NEEDS_WEBVIEW2 TRUE)
-    target_sources(ProcessorTest PRIVATE tests/processor_test.cpp src/PluginProcessor.cpp src/PluginEditor.cpp src/ChatPanel.cpp src/Glass.cpp src/Backdrop.cpp src/Transfer.cpp)
+    target_sources(ProcessorTest PRIVATE tests/processor_test.cpp src/PluginProcessor.cpp src/PluginEditor.cpp src/ChatPanel.cpp src/Glass.cpp src/Backdrop.cpp src/LinkAudio.cpp src/Transfer.cpp)
     target_include_directories(ProcessorTest PRIVATE src)
     target_compile_definitions(ProcessorTest PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(ProcessorTest PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto Opus::opus

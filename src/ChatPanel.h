@@ -56,7 +56,7 @@ private:
     glass::Button sendButton {"Send"}, closeButton {"Close Video"}, browserButton {"Open in Browser"};
     std::unique_ptr<Player> player;
     juce::String videoLink;
-    int shownVersion = -1, newest = 0;
+    int shownVersion = -1, shownSaving = 0, newest = 0;
     juce::Rectangle<int> shownArea;
     bool isCovered = false;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ChatPanel)

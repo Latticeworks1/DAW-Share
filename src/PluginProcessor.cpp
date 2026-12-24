@@ -26,7 +26,16 @@ bool sameCode(const juce::String& a, const juce::String& b)
 
 ShareProcessor::ShareProcessor() : AudioProcessor(BusesProperties()
     .withInput("Input", juce::AudioChannelSet::stereo(), true)
-    .withOutput("Output", juce::AudioChannelSet::stereo(), true)) { startTimer(100); }
+    .withOutput("Output", juce::AudioChannelSet::stereo(), true))
+{
+    linkAudio.folder = receiveFolder();
+    linkAudio.onSaved = [this](const juce::File& file)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        state.clips.insert(0, file.getFullPathName());
+    };
+    startTimer(100);
+}
 
 ShareProcessor::~ShareProcessor()
 {

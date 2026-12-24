@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Chat.h"
+#include "LinkAudio.h"
 #include "Playback.h"
 #include "Live.h"
 #include "Pairing.h"
@@ -234,5 +235,8 @@ private:
     Rendezvous previews;   // looks up links
     Rendezvous boxes;      // looks for requests while the window is open and there is no connection
     Rendezvous rendezvous; // stopped first by endSession, because its job starts connections
+public:
+    LinkAudio linkAudio; // last, so that its thread has ended before anything it uses is gone
+private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareProcessor)
 };

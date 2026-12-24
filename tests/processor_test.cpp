@@ -257,6 +257,17 @@ int main()
         CHECK(waitFor([&] { return ! host.snapshot().live; }, 5));
         host.startRecording();
         screen(host, "recording", 880, 420);
+        // Every stage of saving the audio of a link, at the narrowest and in a wide window.
+        host.linkAudio.staged = [](LinkAudio::Job& job)
+        {
+            using Stage = LinkAudio::Stage;
+            const auto end = job.url.getLastCharacter();
+            job.stage = end == '1' ? Stage::needsTool : end == '2' ? Stage::saving : end == '3' ? Stage::saved : end == '4' ? Stage::failed : Stage::none;
+            job.size = 36400000; job.part = 0.42f; job.problem = "This one is private or needs an account.";
+        };
+        for (const auto* id : {"jNQXAC9IVRw", "jNQXAC9IVR1", "jNQXAC9IVR2", "jNQXAC9IVR3", "jNQXAC9IVR4"}) host.say("https://youtu.be/" + juce::String(id));
+        screen(host, "links", 880, 1000);
+        host.linkAudio.staged = nullptr;
         host.stopRecording();
         return failures == 0 ? 0 : 1;
     }
