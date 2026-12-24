@@ -25,6 +25,7 @@ public:
         uint16_t port = 0;
     };
 
+    enum class Pause { ask, cancel, shown, hidden, agreed };
     struct Events
     {
         std::function<void(const std::string&)> status;
@@ -43,6 +44,7 @@ public:
         std::function<void(const std::string& name, bool verified)> delivered; // outcome of a sent take
         std::function<void(int liveFormat, const std::string& version)> introduced; // versions before 0.5.3 never do
         std::function<void()> played;                  // they have just played audio of mine
+        std::function<void(Pause)> pause;
     };
 
     Transfer(Events handlers, std::string directory) : Transfer(std::move(handlers), std::move(directory), Identity()) {}
@@ -87,6 +89,8 @@ public:
     // Keeps the other side informed that this one is alive. silentMs is the time since anything arrived from them;
     // it stays zero for a peer that never pings.
     void ping();
+    // Asks the other person to pause, or answers such a request. Versions before 0.5.5 ignore it.
+    void pause(Pause);
     int silentMs() const;
     // Tells the other side that this disconnect is deliberate.
     void leave();

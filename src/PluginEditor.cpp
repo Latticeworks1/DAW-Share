@@ -238,6 +238,34 @@ void ShareEditor::OfferPanel::resized()
     accept.setBounds(row.withTrimmedLeft(12));
 }
 
+ShareEditor::PausePanel::PausePanel()
+{
+    setTitle("They are asking you to pause");
+    addAndMakeVisible(agree);
+    colour(agree, onFill, stopping);
+    agree.getProperties().set("prominent", true);
+}
+
+void ShareEditor::PausePanel::paint(juce::Graphics& g)
+{
+    // A slow change of brightness, one cycle in two seconds, is noticed from the side of the eye.
+    const double cycle = std::sin(juce::Time::getMillisecondCounter() * juce::MathConstants<double>::pi / 1000.0);
+    g.fillAll(stopping.interpolatedWith(juce::Colour(0xff7a000c), (float) (0.5 - 0.5 * cycle)));
+    auto area = getLocalBounds().reduced(margin).withTrimmedBottom(56);
+    const float size = juce::jmin((float) area.getWidth() * 0.27f, (float) area.getHeight() * 0.55f);
+    auto words = area.withSizeKeepingCentre(area.getWidth(), (int) (size * 1.55f));
+    g.setColour(onFill);
+    g.setFont(face(size, true));
+    g.drawText("PAUSE", words.removeFromTop((int) (size * 1.1f)), juce::Justification::centred);
+    g.setFont(face(juce::jmax(18.0f, size * 0.17f)));
+    g.drawText("They want to talk to you", words, juce::Justification::centred);
+}
+
+void ShareEditor::PausePanel::resized()
+{
+    agree.setBounds(getLocalBounds().reduced(margin).removeFromBottom(40).withSizeKeepingCentre(180, 40));
+}
+
 ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), share(owner)
 {
     setLookAndFeel(&look);
@@ -264,7 +292,7 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     receivedHeading.setText("Received. Drag a file onto a track.", juce::dontSendNotification);
 
     for (auto* button : {&startButton, &joinButton, &reconnectButton, &endButton, &connectButton, &copyButton, &pasteButton,
-                         &sendButton, &liveButton, &recordButton, &listenButton, &updateButton, &networkButton})
+                         &sendButton, &liveButton, &recordButton, &listenButton, &pauseButton, &updateButton, &networkButton})
     {
         addChildComponent(*button);
         colour(*button, panel);
@@ -358,6 +386,15 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
         offer.setVisible(false);
         if (offer.forLive) share.respondToLive(accepted); else share.respondToOffer(accepted);
     };
+    pauseButton.onClick = [this]
+    {
+        share.dismissMessage();
+        if (share.snapshot().pauseRequest == ShareProcessor::SessionState::PauseRequest::none) share.askToPause();
+        else share.cancelPauseRequest();
+        refresh();
+    };
+    addChildComponent(pause);
+    pause.agree.onClick = [this] { share.agreeToPause(); refresh(); };
     setResizable(true, true);
     setResizeLimits(560, 420, 1200, 900);
     setSize(640, 500);
@@ -381,6 +418,7 @@ void ShareEditor::paint(juce::Graphics& g)
 void ShareEditor::resized()
 {
     offer.setBounds(getLocalBounds());
+    pause.setBounds(getLocalBounds());
     auto area = getLocalBounds();
     auto footer = area.removeFromBottom(32).reduced(margin, 5);
     footerLine = area.getBottom();
@@ -453,6 +491,8 @@ void ShareEditor::resized()
         for (auto* action : actions) { action->setBounds(row.removeFromLeft(width)); row.removeFromLeft(8); }
     }
 
+    if (pauseButton.isVisible()) pauseButton.setBounds(area.removeFromTop(controlHeight + 8).withTrimmedTop(8).removeFromLeft(140));
+
     if (bar.isVisible())
     {
         area.removeFromTop(14);
@@ -500,6 +540,13 @@ void ShareEditor::refresh()
                     : s.listening ? (s.hearing ? "You are hearing their audio." : "You accepted. Nothing of theirs is playing.")
                                   : "Send a file, or drop one on this window.";
     }
+    using Request = ShareProcessor::SessionState::PauseRequest;
+    if (s.open && s.pauseRequest != Request::none)
+        instruction = s.pauseRequest == Request::shown ? "Your pause request fills their DAW Share window."
+                    : s.pauseRequest == Request::hidden ? "Their DAW Share window is closed. They see your pause request when they open it."
+                    : s.pauseRequest == Request::unanswered ? "Their DAW Share did not answer your pause request. They may need to update."
+                                                            : "Asking them to pause.";
+    if (s.open) {}
     else if (lost)
     {
         title = s.theyLeft ? "They disconnected" : "Reconnecting";
@@ -574,6 +621,8 @@ void ShareEditor::refresh()
                                            : juce::String("Record"));
     colour(recordButton, s.recording ? stopping : panel, s.recording ? onFill : text);
     listenButton.setVisible(s.open && s.listening);
+    pauseButton.setVisible(s.open);
+    pauseButton.setButtonText(s.pauseRequest == Request::none ? "Ask to Pause" : "Cancel Request");
 
     const bool transferring = s.open && s.total > 0 && s.done < s.total;
     progress = transferring ? (double) s.done / (double) s.total : 0.0;
@@ -630,6 +679,9 @@ void ShareEditor::refresh()
     if (s.open && s.offerName.isNotEmpty()) offer.show(s.offerName, s.offerSize);
     else if (s.open && s.liveOffered) offer.showLive();
     else offer.setVisible(false);
+    const bool pausing = s.open && s.pauseAsked;
+    pause.setVisible(pausing);
+    if (pausing) { pause.toFront(false); pause.repaint(); }
 
     resized();
 }

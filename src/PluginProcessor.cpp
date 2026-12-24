@@ -12,6 +12,7 @@ constexpr int explainAfterMs = 60000;
 constexpr int introductionMs = 5000;   // a version that has not introduced itself by now is older than 0.5.3
 constexpr int noArrivalMs = 5000;      // live audio sent for this long with no receipt is not understood
 constexpr int heardLastsMs = 3000;     // reports of playback come once a second
+constexpr int pauseAnswerMs = 3000;    // a version that knows the request reports on it within a fraction of a second
 const char* const unreachable = "Peer unreachable";
 
 juce::int64 now() { return juce::Time::currentTimeMillis(); }
@@ -40,8 +41,23 @@ void ShareProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce
     AudioProcessor::processBlockBypassed(buffer, midi);
 }
 
+// The person asking needs to know whether the request can be seen at all, also when the window is closed or opened later.
+void ShareProcessor::reportPauseSeen()
+{
+    const bool showing = windowShowing();
+    std::shared_ptr<Transfer> current;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (!state.pauseAsked || pauseReported == (int) showing) return;
+        pauseReported = (int) showing;
+        current = transfer;
+    }
+    if (current) current->pause(showing ? Transfer::Pause::shown : Transfer::Pause::hidden);
+}
+
 void ShareProcessor::timerCallback()
 {
+    reportPauseSeen();
     bool listening = false;
     {
         std::lock_guard<std::mutex> guard(lock);
@@ -114,7 +130,8 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
         std::lock_guard<std::mutex> guard(lock);
         mine = ++generation;
         openedFlag = closedFlag = asked = false;
-        state.theyAccept = state.liveOffered = false;
+        state.theyAccept = state.liveOffered = state.pauseAsked = false;
+        state.pauseRequest = SessionState::PauseRequest::none;
         state.peerVersion = {};
         peerFormat = 0;
         openedAt = heardAt = streamingSince = 0;
@@ -194,6 +211,26 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
         record([&] { peerFormat = format; state.peerVersion = juce::String(version).retainCharacters("0123456789."); });
     };
     events.played = [this, record] { record([&] { heardAt = now(); }); };
+    events.pause = [this, record](Transfer::Pause what)
+    {
+        record([&]
+        {
+            using Request = SessionState::PauseRequest;
+            const bool waiting = state.pauseRequest != Request::none;
+            switch (what)
+            {
+                case Transfer::Pause::ask: state.pauseAsked = true; pauseReported = -1; break;
+                case Transfer::Pause::cancel: state.pauseAsked = false; break;
+                case Transfer::Pause::shown: if (waiting) state.pauseRequest = Request::shown; break;
+                case Transfer::Pause::hidden: if (waiting) state.pauseRequest = Request::hidden; break;
+                case Transfer::Pause::agreed:
+                    if (!waiting) break;
+                    state.pauseRequest = Request::none;
+                    state.status = "They saw your request and pressed OK.";
+                    break;
+            }
+        });
+    };
     events.opened = [this, record] { record([&] { openedFlag = true; }); };
     events.closed = [this, record] { record([&] { closedFlag = true; }); };
     events.left = [this, record] { record([&] { state.theyLeft = true; closedFlag = true; }); };
@@ -417,7 +454,8 @@ void ShareProcessor::lost()
         state.phase = Phase::connecting;
         state.status = {};
         state.slow = false;
-        state.theyAccept = state.liveOffered = state.sending = false;
+        state.theyAccept = state.liveOffered = state.sending = state.pauseAsked = false;
+        state.pauseRequest = SessionState::PauseRequest::none;
         state.offerName = state.route = {};
         state.done = state.total = 0;
         inFlight = {};
@@ -507,6 +545,42 @@ void ShareProcessor::respondToLive(bool accept)
     }
     if (!accept) { preview.reset(); incoming.stream.flush(); }
     if (current) current->respondLive(accept);
+}
+
+void ShareProcessor::askToPause()
+{
+    std::shared_ptr<Transfer> current;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (state.phase != Phase::connected) return;
+        state.pauseRequest = SessionState::PauseRequest::sent;
+        pauseSentAt = now();
+        current = transfer;
+    }
+    if (current) current->pause(Transfer::Pause::ask);
+}
+
+void ShareProcessor::cancelPauseRequest()
+{
+    std::shared_ptr<Transfer> current;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        state.pauseRequest = SessionState::PauseRequest::none;
+        current = transfer;
+    }
+    if (current) current->pause(Transfer::Pause::cancel);
+}
+
+void ShareProcessor::agreeToPause()
+{
+    std::shared_ptr<Transfer> current;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (!state.pauseAsked) return;
+        state.pauseAsked = false;
+        current = transfer;
+    }
+    if (current) current->pause(Transfer::Pause::agreed);
 }
 
 void ShareProcessor::startRecording() { beginCapture(false); }
@@ -782,6 +856,8 @@ ShareProcessor::SessionState ShareProcessor::snapshot() const
         const auto time = now();
         const bool silentAboutVersion = peerFormat == 0 && openedAt != 0 && time - openedAt > introductionMs;
         const bool nothingArrives = state.live && streamingSince != 0 && time - streamingSince > noArrivalMs && !transfer->liveArrived();
+        if (state.pauseRequest == SessionState::PauseRequest::sent && time - pauseSentAt > pauseAnswerMs)
+            copy.pauseRequest = SessionState::PauseRequest::unanswered;
         const auto traffic = transfer->traffic();
         auto& n = copy.network;
         n.sent = traffic.sent; n.received = traffic.received; n.roundTripMs = traffic.roundTripMs;

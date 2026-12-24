@@ -72,6 +72,15 @@ private:
         juce::String title, name, detail, extension;
         juce::TextButton decline {"Decline"}, accept {"Accept"};
     };
+    // Fills the window while the other person asks for a pause, to be read across a room.
+    class PausePanel final : public juce::Component
+    {
+    public:
+        PausePanel();
+        void paint(juce::Graphics&) override;
+        void resized() override;
+        juce::TextButton agree {"OK"};
+    };
     void timerCallback() override;
     void refresh();
     Look look; // before the controls that use it
@@ -82,7 +91,7 @@ private:
     juce::TextButton endButton; // Back, Cancel, Stop or Disconnect, according to what there is to leave
     juce::TextEditor roomEntry, ownCode;
     juce::TextButton connectButton {"Connect"}, copyButton {"Copy Code"}, pasteButton;
-    juce::TextButton sendButton {juce::String::fromUTF8("Send File\xe2\x80\xa6")}, liveButton {"Go Live"}, recordButton {"Record"}, listenButton {"Stop Listening"};
+    juce::TextButton sendButton {juce::String::fromUTF8("Send File\xe2\x80\xa6")}, liveButton {"Go Live"}, recordButton {"Record"}, listenButton {"Stop Listening"}, pauseButton;
     const bool shortCodes = Rendezvous::server().isNotEmpty();
     juce::SharedResourcePointer<Updates> updates;
     juce::TextButton updateButton;
@@ -99,6 +108,7 @@ private:
     juce::Rectangle<int> dot;
     juce::uint32 copiedUntil = 0;
     OfferPanel offer;
+    PausePanel pause;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String lastError;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareEditor)

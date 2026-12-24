@@ -49,6 +49,9 @@ public:
         juce::String peerVersion;   // empty until they say; versions before 0.5.3 never do
         bool peerOlder = false;
         bool liveOffered = false, listening = false; // theirs
+        bool pauseAsked = false;                     // they are asking me to pause
+        // What became of my request that they pause.
+        enum class PauseRequest { none, sent, unanswered, shown, hidden } pauseRequest = PauseRequest::none;
         juce::StringArray clips;                  // received files, newest first
         juce::String offerName; // non-empty while a file is waiting to be accepted
         uint64_t offerSize = 0;
@@ -100,6 +103,9 @@ public:
     void startLive();
     void stopLive();
     void respondToLive(bool accept); // also used to stop listening
+    void askToPause();
+    void cancelPauseRequest();
+    void agreeToPause();             // the request leaves my screen and they are told
     bool showNetwork = false;        // the readout is open; kept here because the host may recreate the editor
     bool canStream = true;           // false in the standalone app, which has no input
     void endSession();               // disconnect; the pairing and the list of received files stay
@@ -116,6 +122,8 @@ public:
         if (error.isNotEmpty()) device.reset();
         return std::unique_ptr<playback::Output>(std::move(device));
     };
+    // Whether the person here can see the plugin window. Replaced by tests.
+    std::function<bool()> windowShowing = [this] { auto* editor = getActiveEditor(); return editor != nullptr && editor->isShowing(); };
     // On Windows the DAW must find its device free when it comes to the front again, so it has to be elsewhere.
     std::function<bool()> hostAway = []
     {
@@ -127,7 +135,8 @@ public:
     };
 
 private:
-    void timerCallback() override; // opens and closes the own output
+    void timerCallback() override; // opens and closes the own output, and reports whether a pause request can be seen
+    void reportPauseSeen();
     std::shared_ptr<Transfer> makeTransfer(const Transfer::Identity&);
     std::shared_ptr<Transfer> link() const;
     void startSupervisor();
@@ -149,6 +158,8 @@ private:
     std::shared_ptr<Transfer> transfer; // guarded by lock; released only on the message, supervisor or recorder thread
     int generation = 0;                 // of the current transfer; guarded by lock
     juce::int64 openedAt = 0, heardAt = 0, streamingSince = 0; // guarded by lock
+    juce::int64 pauseSentAt = 0;        // guarded by lock
+    int pauseReported = -1;             // guarded by lock; whether they were told it is visible, -1 before the first report
     int peerFormat = 0;                 // guarded by lock; 0 until they say
     bool openedFlag = false, closedFlag = false, asked = false, declined = false; // guarded by lock
     juce::Array<juce::File> takes;      // waiting to be confirmed; guarded by lock

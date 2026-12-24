@@ -198,6 +198,43 @@ int main()
             const auto start = std::search(got.begin(), got.end(), from, from + 64);
             return got.end() - start >= sent.end() - from && std::equal(from, sent.end(), start);
         };
+        // Either person can ask the other to pause, and learns whether the request can be seen. The timers run as in a DAW.
+        using Request = ShareProcessor::SessionState::PauseRequest;
+        const auto until = [](auto condition)
+        {
+            for (int i = 0; i < 100 && !condition(); ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+            return condition();
+        };
+        bool visible = false;
+        for (auto* side : {&host, &guest}) side->windowShowing = [&] { return visible; };
+        for (auto [asking, asked] : {std::pair(&host, &guest), std::pair(&guest, &host)})
+        {
+            visible = false;
+            asking->askToPause();
+            CHECK(until([&] { return asked->snapshot().pauseAsked && asking->snapshot().pauseRequest == Request::hidden; }));
+            visible = true;
+            CHECK(until([&] { return asking->snapshot().pauseRequest == Request::shown; }));
+            if (const auto path = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT_PAUSE", {}); path.isNotEmpty() && asking == &host)
+            {
+                for (auto* side : {asking, asked})
+                {
+                    std::unique_ptr<juce::AudioProcessorEditor> editor(side->createEditor());
+                    juce::File file(path + (side == asking ? "-asking.png" : "-asked.png")); file.deleteFile();
+                    juce::FileOutputStream image(file);
+                    CHECK(juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), image));
+                    if (side == asked) smallest(*side, path + "-smallest.png");
+                }
+            }
+            asked->agreeToPause();
+            CHECK(until([&] { return asking->snapshot().pauseRequest == Request::none; }));
+            CHECK(asking->snapshot().status.contains("OK") && !asked->snapshot().pauseAsked);
+            asking->askToPause();
+            CHECK(until([&] { return asked->snapshot().pauseAsked; }));
+            asking->cancelPauseRequest();
+            CHECK(until([&] { return !asked->snapshot().pauseAsked; }));
+            asking->dismissMessage();
+        }
+
         const auto previewsBefore = guest.incoming.stream.previewFramesPlayed(), arrivedBefore = guest.incoming.stream.previewFramesArrived();
         host.startLive();
         CHECK(host.snapshot().live);
@@ -347,7 +384,9 @@ int main()
         // The sender's DAW moves to another sample rate in the middle of the stream, as when its device changes.
         host.prepareToPlay(44100.0, 441);
         std::vector<float> after;
-        for (int b = 0; b < 200; ++b)
+        // Playback begins within the longest delay, about 102 blocks, however slowly this computer runs the loop. The
+        // second after that is measured, since the resampler's start-up ripple around silence also crosses zero.
+        for (int b = 0; b < 220; ++b)
         {
             juce::AudioBuffer<float> tone(2, 441), heardBlock(2, 480);
             for (int i = 0; i < 441; ++i, phase += juce::MathConstants<double>::twoPi * 440.0 / 44100.0)
@@ -355,7 +394,7 @@ int main()
             host.processBlock(tone, midi);
             heardBlock.clear();
             guest.processBlock(heardBlock, midi);
-            if (b >= 100) after.insert(after.end(), heardBlock.getReadPointer(0), heardBlock.getReadPointer(0) + 480);
+            if (b >= 120) after.insert(after.end(), heardBlock.getReadPointer(0), heardBlock.getReadPointer(0) + 480);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         int rising = 0;
