@@ -490,6 +490,12 @@ void Transfer::onMessage(rtc::message_variant data)
         {
             if (text.size() == 7 && text[6] >= '0' && text[6] <= '4' && events.pause) events.pause((Pause) (text[6] - '0'));
         }
+        else if (text.rfind("CHAT|", 0) == 0)
+        {
+            if (text.size() > longestChat || !events.chat) return;
+            const auto reply = events.chat(text.substr(5));
+            if (!reply.empty()) chat(reply);
+        }
         else if (text.rfind("I|", 0) == 0)
         {
             const auto bar = text.find('|', 2);

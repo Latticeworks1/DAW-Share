@@ -88,10 +88,10 @@ juce_add_plugin(DawShare
     PRODUCT_NAME "DAW Share" FORMATS ${FORMATS}
     IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE EDITOR_WANTS_KEYBOARD_FOCUS TRUE
-    COPY_PLUGIN_AFTER_BUILD FALSE)
-target_sources(DawShare PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/Transfer.cpp)
+    COPY_PLUGIN_AFTER_BUILD FALSE NEEDS_WEBVIEW2 TRUE)
+target_sources(DawShare PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/ChatPanel.cpp src/Transfer.cpp)
 target_include_directories(DawShare PRIVATE src)
-target_compile_definitions(DawShare PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_compile_definitions(DawShare PUBLIC JUCE_WEB_BROWSER=1 JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(DawShare PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto Opus::opus juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
@@ -112,10 +112,10 @@ if(BUILD_TESTING)
     target_link_libraries(TimelineTest PRIVATE Opus::opus juce::juce_audio_utils juce::juce_recommended_config_flags)
     add_test(NAME timeline COMMAND TimelineTest)
 
-    juce_add_console_app(ProcessorTest PRODUCT_NAME "Processor Test")
-    target_sources(ProcessorTest PRIVATE tests/processor_test.cpp src/PluginProcessor.cpp src/PluginEditor.cpp src/Transfer.cpp)
+    juce_add_console_app(ProcessorTest PRODUCT_NAME "Processor Test" NEEDS_WEBVIEW2 TRUE)
+    target_sources(ProcessorTest PRIVATE tests/processor_test.cpp src/PluginProcessor.cpp src/PluginEditor.cpp src/ChatPanel.cpp src/Transfer.cpp)
     target_include_directories(ProcessorTest PRIVATE src)
-    target_compile_definitions(ProcessorTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_compile_definitions(ProcessorTest PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(ProcessorTest PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto Opus::opus
         juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags)
     add_test(NAME processor COMMAND ProcessorTest)

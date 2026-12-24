@@ -70,12 +70,18 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      # The YouTube player uses the system's Edge web view through this library, which is linked statically.
+      - name: Install the WebView2 library
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version 1.0.3485.44 -Source https://api.nuget.org/v3/index.json -OutputDirectory webview2 -NonInteractive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The runner image ships OpenSSL 3 with static libraries, which saves building it on every run.
       - name: Configure, build and test with Ninja
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded "-DOPENSSL_ROOT_DIR=C:/Program Files/OpenSSL" -DOPENSSL_MSVC_STATIC_RT=ON || exit /b 1
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded "-DOPENSSL_ROOT_DIR=C:/Program Files/OpenSSL" -DOPENSSL_MSVC_STATIC_RT=ON "-DJUCE_WEBVIEW2_PACKAGE_LOCATION=%CD:\=/%/webview2" || exit /b 1
           cmake --build build || exit /b 1
           ctest --test-dir build --output-on-failure || exit /b 1
       - name: Verify no Visual C++ Redistributable is needed

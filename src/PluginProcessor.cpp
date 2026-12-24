@@ -33,6 +33,7 @@ ShareProcessor::~ShareProcessor()
     stopTimer();
     output.reset();
     boxes.stop();
+    previews.stop();
     endSession();
 }
 
@@ -145,6 +146,7 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
         myNumber = People::randomHex();
         openedAt = heardAt = streamingSince = 0;
         inFlight = {};
+        state.theyChat = false;
     }
     const auto record = [this, mine](std::function<void()> change)
     {
@@ -222,8 +224,22 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
     events.identified = [this, record](const std::string& id, const std::string& number, const std::string& name)
     {
         People::Person person {id, People::cleanName(juce::String::fromUTF8(name.c_str())), number, now()};
-        if (People::isHex(person.id) && People::isHex(person.secret)) record([&] { met = person; });
+        if (People::isHex(person.id) && People::isHex(person.secret))
+            record([&]
+            {
+                met = person;
+                // The conversation belongs to one person, and the next one must not read it.
+                if (talkingWith.isNotEmpty() && talkingWith != person.id)
+                {
+                    talk.clear();
+                    state.chatUnread = 0;
+                    state.chatLatest = {};
+                    ++state.chatVersion;
+                }
+                talkingWith = person.id;
+            });
     };
+    events.chat = [this, mine](const std::string& json) { return heard(mine, juce::String::fromUTF8(json.data(), (int) json.size())); };
     events.played = [this, record] { record([&] { heardAt = now(); }); };
     events.pause = [this, record](Transfer::Pause what)
     {
@@ -272,9 +288,14 @@ void ShareProcessor::endSession()
         ++generation;
         if (askedBox.isNotEmpty()) outbox.emplace_back("/rings/" + askedBox + "/cancel", "CANCEL");
         askedBox = {};
-        const auto received = state.clips;
+        failUndelivered();
+        cards.clear();
+        const auto before = state;
         state = {};
-        state.clips = received;
+        state.clips = before.clips;
+        state.chatVersion = before.chatVersion;
+        state.chatUnread = before.chatUnread;
+        state.chatLatest = before.chatLatest;
         pairing = {};
         takes.clear();
         inFlight = {};
@@ -284,6 +305,158 @@ void ShareProcessor::endSession()
     old.reset(); // destroyed outside the lock: its callbacks take the lock
     preview.reset();
     incoming.stream.flush();
+}
+
+std::vector<chat::Message> ShareProcessor::messages() const
+{
+    std::lock_guard<std::mutex> guard(lock);
+    return talk;
+}
+
+void ShareProcessor::readChat()
+{
+    std::lock_guard<std::mutex> guard(lock);
+    state.chatUnread = 0;
+}
+
+void ShareProcessor::failUndelivered()
+{
+    for (auto& message : talk)
+        if (message.mine && message.fate == chat::Message::Fate::sending) { message.fate = chat::Message::Fate::failed; ++state.chatVersion; }
+}
+
+namespace
+{
+std::string chatItem(std::initializer_list<std::pair<const char*, juce::var>> fields)
+{
+    auto* object = new juce::DynamicObject();
+    const juce::var item(object);
+    for (const auto& field : fields) object->setProperty(field.first, field.second);
+    return juce::JSON::toString(item, true).toStdString();
+}
+
+std::string cardItem(int number, const chat::Card& card)
+{
+    return chatItem({{"card", number}, {"title", card.title}, {"image", chat::pack(card.image)}});
+}
+}
+
+bool ShareProcessor::say(const juce::String& text)
+{
+    chat::Message message;
+    message.text = chat::clean(text, chat::longest);
+    message.mine = true;
+    if (message.text.isEmpty()) return false;
+    const auto links = chat::links(message.text);
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (transfer == nullptr || state.phase != Phase::connected || ! state.theyChat) return false;
+        message.number = ++nextMessage;
+        talk.push_back(message);
+        if (talk.size() > chat::mostKept) talk.erase(talk.begin());
+        ++state.chatVersion;
+        if (! links.empty()) linksWanted.emplace_back(message.number, links.front().url);
+    }
+    deliver(message);
+    if (! links.empty()) lookUpLinks();
+    return true;
+}
+
+void ShareProcessor::sayAgain(int number)
+{
+    chat::Message message;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (transfer == nullptr || state.phase != Phase::connected || ! state.theyChat) return;
+        for (auto& m : talk)
+            if (m.mine && m.number == number && m.fate == chat::Message::Fate::failed) { m.fate = chat::Message::Fate::sending; message = m; }
+        ++state.chatVersion;
+    }
+    if (message.number != 0) deliver(message);
+}
+
+void ShareProcessor::deliver(const chat::Message& message)
+{
+    const auto current = link();
+    const bool sent = current && current->chat(chatItem({{"say", message.number}, {"text", message.text}}));
+    if (sent && (message.card.title.isNotEmpty() || message.card.image.isValid())) current->chat(cardItem(message.number, message.card));
+    if (sent) return;
+    std::lock_guard<std::mutex> guard(lock);
+    for (auto& m : talk) if (m.mine && m.number == message.number) { m.fate = chat::Message::Fate::failed; ++state.chatVersion; }
+}
+
+// An item of theirs, on a connection thread, which must not hold on to the connection. Returns the answer to it.
+std::string ShareProcessor::heard(int connection, const juce::String& json)
+{
+    if (! chat::isFlat(json)) return {};
+    const auto item = juce::JSON::parse(json);
+    if (! item.isObject()) return {};
+    const auto number = [&](const char* name) { return (int) item.getProperty(name, 0); };
+    if (item.hasProperty("say"))
+    {
+        chat::Message message;
+        message.number = number("say");
+        message.text = chat::clean(item["text"].toString(), chat::longest);
+        if (message.text.isEmpty()) return {};
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (connection != generation) return {};
+            // Sent again because my confirmation did not reach them.
+            const bool known = std::any_of(talk.begin(), talk.end(), [&](const auto& m) { return ! m.mine && m.number == message.number; });
+            if (! known)
+            {
+                talk.push_back(message);
+                if (talk.size() > chat::mostKept) talk.erase(talk.begin());
+                ++state.chatVersion;
+                ++state.chatUnread;
+                state.chatLatest = chat::clean(message.text, 200, true);
+            }
+        }
+        return chatItem({{"got", message.number}});
+    }
+    chat::Card card;
+    if (item.hasProperty("card")) card = {chat::clean(item["title"].toString(), chat::longestTitle, true), chat::unpack(item["image"].toString())};
+    std::lock_guard<std::mutex> guard(lock);
+    if (connection != generation) return {};
+    if (item.hasProperty("hello")) { state.theyChat = true; ++state.chatVersion; }
+    else if (item.hasProperty("got"))
+    {
+        for (auto& m : talk) if (m.mine && m.number == number("got")) { m.fate = chat::Message::Fate::delivered; ++state.chatVersion; }
+    }
+    else if (item.hasProperty("card"))
+    {
+        for (auto& m : talk) if (! m.mine && m.number == number("card")) { m.card = card; ++state.chatVersion; }
+    }
+    return {};
+}
+
+// One link after another, so that a second message does not cut off the preview of the first.
+void ShareProcessor::lookUpLinks()
+{
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (lookingUpLinks) return;
+        lookingUpLinks = true;
+    }
+    previews.start([this]
+    {
+        for (;;)
+        {
+            std::pair<int, juce::String> next;
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                if (linksWanted.empty() || previews.stopped()) { lookingUpLinks = false; return; }
+                next = linksWanted.front();
+                linksWanted.erase(linksWanted.begin());
+            }
+            const auto card = lookUpLink(next.second);
+            if (card.title.isEmpty() && ! card.image.isValid()) continue;
+            const auto item = cardItem(next.first, card);
+            std::lock_guard<std::mutex> guard(lock);
+            for (auto& m : talk) if (m.mine && m.number == next.first) { m.card = card; ++state.chatVersion; }
+            if (state.phase == Phase::connected) cards.push_back(item);
+        }
+    });
 }
 
 void ShareProcessor::dismissMessage()
@@ -461,6 +634,7 @@ void ShareProcessor::connected()
     if (current) current->introduce(DAW_SHARE_VERSION);
     useSavedPeople();
     if (current) current->identify(people.myId().toStdString(), number.toStdString(), people.myName().toStdString());
+    if (current) current->chat("{\"hello\":1}"); // after identify, so that they know whose conversation it is
     if (listening && current) current->respondLive(true); // consent carries over to the same paired machine
 }
 
@@ -475,6 +649,9 @@ void ShareProcessor::lost()
         state.phase = Phase::connecting;
         state.status = {};
         state.slow = false;
+        failUndelivered();
+        cards.clear();
+        state.theyChat = false;
         state.theyAccept = state.liveOffered = state.sending = state.pauseAsked = false;
         state.pauseRequest = SessionState::PauseRequest::none;
         state.offerName = state.route = {};
@@ -527,6 +704,12 @@ void ShareProcessor::supervise()
                 if (person.id.isNotEmpty()) person.secret = People::secretFrom(myNumber, person.secret);
             }
             if (person.id.isNotEmpty()) people.add(person);
+            std::vector<std::string> toSend;
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                toSend.swap(cards);
+            }
+            if (current) for (const auto& card : toSend) current->chat(card);
             if (current && incoming.playing() && now() - lastReport >= 1000) { lastReport = now(); current->reportPlayed(); }
             if (current && now() - lastPing >= pingEveryMs) { lastPing = now(); current->ping(); }
         }
@@ -1042,6 +1225,7 @@ ShareProcessor::SessionState ShareProcessor::snapshot() const
         const auto time = now();
         const bool silentAboutVersion = peerFormat == 0 && openedAt != 0 && time - openedAt > introductionMs;
         const bool nothingArrives = state.live && streamingSince != 0 && time - streamingSince > noArrivalMs && !transfer->liveArrived();
+        copy.chatUnknown = ! state.theyChat && (openedAt == 0 || time - openedAt < introductionMs);
         if (state.pauseRequest == SessionState::PauseRequest::sent && time - pauseSentAt > pauseAnswerMs)
             copy.pauseRequest = SessionState::PauseRequest::unanswered;
         const auto traffic = transfer->traffic();

@@ -46,6 +46,7 @@ public:
         std::function<void()> played;                  // they have just played audio of mine
         std::function<void(Pause)> pause;
         std::function<void(const std::string& id, const std::string& number, const std::string& name)> identified;
+        std::function<std::string(const std::string& json)> chat; // returns what to answer, or nothing
     };
 
     Transfer(Events handlers, std::string directory) : Transfer(std::move(handlers), std::move(directory), Identity()) {}
@@ -94,6 +95,9 @@ public:
     void pause(Pause);
     // What the two need to find each other later without a code; see People.h. Versions before 0.5.7 ignore it.
     void identify(const std::string& id, const std::string& number, const std::string& name);
+    // One item of the conversation; the processor decides what it says. False if it could not be sent.
+    bool chat(const std::string& json) { return send("CHAT|" + json); }
+    static constexpr size_t longestChat = 120000;
     int silentMs() const;
     // Tells the other side that this disconnect is deliberate.
     void leave();

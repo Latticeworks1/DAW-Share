@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "Chat.h"
 #include "Playback.h"
 #include "Live.h"
 #include "Pairing.h"
@@ -66,6 +67,11 @@ public:
         bool askOver = false;                     // they declined or did not answer; error says which
         bool rung = false;                        // somebody is asking me
         juce::String ringFrom;
+        bool theyChat = false;                    // their version has the chat; none before 0.5.8 does
+        bool chatUnknown = false;                 // connected so recently that they may not have said
+        int chatVersion = 0;                      // changes with every change to messages()
+        int chatUnread = 0;
+        juce::String chatLatest;                  // the last message of theirs, on one line
         // Running totals for the network readout, which shows how they change over a second.
         struct Network
         {
@@ -120,6 +126,11 @@ public:
     void askToPause();
     void cancelPauseRequest();
     void agreeToPause();             // the request leaves my screen and they are told
+    bool say(const juce::String& text); // false if there is nobody to send it to; the text then stays with the caller
+    void sayAgain(int number);       // a message that did not arrive
+    void readChat();                 // everything received has been seen
+    std::vector<chat::Message> messages() const;
+    bool showChat = false;           // like showNetwork
     bool showNetwork = false;        // the readout is open; kept here because the host may recreate the editor
     bool canStream = true;           // false in the standalone app, which has no input
     void endSession();               // disconnect; the pairing and the list of received files stay
@@ -148,7 +159,17 @@ public:
        #endif
     };
 
+    // Looks up what a link that I send leads to. Replaced by tests.
+    std::function<chat::Card(const juce::String& url)> lookUpLink = [this](const juce::String& url)
+    {
+        return chat::lookUp(url, [this](const juce::URL& address, size_t limit) { return previews.read(address, limit); });
+    };
+
 private:
+    std::string heard(int connection, const juce::String& json);
+    void deliver(const chat::Message&);
+    void failUndelivered();          // call with the lock held
+    void lookUpLinks();
     void timerCallback() override; // opens and closes the own output, and reports whether a pause request can be seen
     void reportPauseSeen();
     void lookForRequests();
@@ -183,6 +204,12 @@ private:
     juce::String askedBox;              // guarded by lock
     std::set<juce::String> hereNow;     // ids, guarded by lock
     std::vector<std::pair<juce::String, juce::String>> outbox; // path and body; guarded by lock
+    std::vector<chat::Message> talk;    // oldest first; guarded by lock
+    juce::String talkingWith;           // the id of the person it is with; guarded by lock
+    int nextMessage = juce::Random::getSystemRandom().nextInt(1 << 30); // so that numbers do not repeat after a restart
+    std::vector<std::pair<int, juce::String>> linksWanted; // message and link; guarded by lock
+    bool lookingUpLinks = false;        // guarded by lock
+    std::vector<std::string> cards;     // previews to send, by the supervisor; guarded by lock
     int boxesSeen = 0;                  // changes when a check under way is out of date; guarded by lock
     int pauseReported = -1;             // guarded by lock; whether they were told it is visible, -1 before the first report
     int peerFormat = 0;                 // guarded by lock; 0 until they say
@@ -203,6 +230,7 @@ private:
     std::atomic<bool> quit {false};
     mutable People people;
     std::atomic<bool> boxesWanted {false}, watching {false};
+    Rendezvous previews;   // looks up links
     Rendezvous boxes;      // looks for requests while the window is open and there is no connection
     Rendezvous rendezvous; // stopped first by endSession, because its job starts connections
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareProcessor)

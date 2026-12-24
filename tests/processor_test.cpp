@@ -1,4 +1,5 @@
 // Drives two ShareProcessor instances through the same calls the editor makes: host, join, reply, send, receive.
+#include "ChatPanel.h"
 #include "PluginProcessor.h"
 #include "Updates.h"
 #include <juce_cryptography/juce_cryptography.h>
@@ -22,9 +23,139 @@ static bool waitFor(Predicate predicate, int seconds)
     return predicate();
 }
 
+// Text from another computer: what counts as a link, what a page says about itself, and what is refused.
+static void checkChatText()
+{
+    const auto found = chat::links(juce::String::fromUTF8("\xf0\x9f\x94\xa5 see (https://example.com/a_(b)?x=1&y=2), www.test.org. and youtu.be/jNQXAC9IVRw!"));
+    CHECK(found.size() == 3);
+    if (found.size() == 3)
+    {
+        CHECK(found[0].url == "https://example.com/a_(b)?x=1&y=2" && found[0].start == 7 && found[0].length == 33);
+        CHECK(found[1].url == "https://www.test.org" && found[2].url == "https://youtu.be/jNQXAC9IVRw");
+    }
+    for (const auto* no : {"https://bank.com@evil.com/", "javascript:alert(1)", "file:///etc/passwd", "https://localhost/", "smb://a.b/c", "hello.there", "https://a.b/\"x", "https://b\xc3\xa4nk.com"})
+        CHECK(chat::links(juce::String::fromUTF8(no)).empty());
+    CHECK(chat::host("https://Example.com:8080/a?b") == "example.com" && chat::host("https://a.com?x=/b.com/") == "a.com");
+    for (const auto* yes : {"https://www.youtube.com/watch?app=desktop&v=jNQXAC9IVRw&t=1m5s", "https://youtu.be/jNQXAC9IVRw?si=abc&t=65", "https://m.youtube.com/shorts/jNQXAC9IVRw?t=65s",
+                            "https://music.youtube.com/watch?v=jNQXAC9IVRw&start=65", "https://youtube.com/live/jNQXAC9IVRw?t=65"})
+    {
+        const auto video = chat::youtube(yes);
+        CHECK(video.id == "jNQXAC9IVRw" && video.start == 65);
+    }
+    for (const auto* no : {"https://youtube.com.evil.com/watch?v=jNQXAC9IVRw", "https://www.youtube.com/@jawed", "https://youtu.be/short", "https://youtu.be/jNQXAC9IVR%22", "https://notyoutube.com/watch?v=jNQXAC9IVRw"})
+        CHECK(chat::youtube(no).id.isEmpty());
+    CHECK(chat::clean(juce::String::fromUTF8("  a\xe2\x80\xae" "b\x07\r\nc  "), 100) == "ab\nc" && chat::clean("a\nb", 100, true) == "a b" && chat::clean("abcdef", 3) == "abc");
+    CHECK(chat::isFlat("{\"a\":\"[{\\\"\",\"b\":1}") && ! chat::isFlat("{\"a\":[1]}") && ! chat::isFlat("{\"a\":{}}") && ! chat::isFlat("{\"a") && ! chat::isFlat("[]"));
+
+    const auto page = chat::describe("<html><head><title>Plain</title><meta property='og:title' content='Kick &amp; Snare &#8211; it&#x27;s'><META content=\"/p.jpg\" name=\"og:image\"></head>");
+    CHECK(page.title == juce::String::fromUTF8("Kick & Snare \xe2\x80\x93 it's") && page.image == "/p.jpg");
+    CHECK(chat::describe("<title lang=en>\n Only a title </title>").title == "Only a title" && chat::describe("<meta property=og:title").title.isEmpty());
+
+    juce::Image red(juce::Image::RGB, 1200, 800, true, juce::SoftwareImageType());
+    red.clear(red.getBounds(), juce::Colours::red);
+    juce::MemoryOutputStream png, jpeg;
+    juce::PNGImageFormat().writeImageToStream(red, png);
+    juce::JPEGImageFormat().writeImageToStream(red, jpeg);
+    CHECK(chat::pictureSize(png.getMemoryBlock()) == juce::Point<int>(1200, 800) && chat::pictureSize(jpeg.getMemoryBlock()) == juce::Point<int>(1200, 800));
+    CHECK(chat::picture(png.getMemoryBlock(), 1200 * 800).isValid() && ! chat::picture(png.getMemoryBlock(), 1200 * 800 - 1).isValid());
+    const auto small = chat::unpack(chat::pack(chat::thumbnail(red)));
+    CHECK(small.getWidth() == 480 && small.getHeight() == 270 && small.getPixelAt(240, 135).getRed() > 200 && small.getPixelAt(240, 135).getGreen() < 60);
+    CHECK(! chat::unpack(juce::Base64::toBase64(jpeg.getData(), jpeg.getDataSize())).isValid() || 1200 * 800 <= 1024 * 1024);
+    CHECK(! chat::unpack(juce::Base64::toBase64(png.getData(), png.getDataSize())).isValid() && ! chat::unpack("not base64").isValid());
+    // A picture of noise compresses badly and must still stay below the limit, or be left out.
+    juce::Image noise(juce::Image::RGB, 480, 270, true, juce::SoftwareImageType());
+    juce::Random random(3);
+    for (int y = 0; y < 270; ++y) for (int x = 0; x < 480; ++x) noise.setPixelAt(x, y, juce::Colour((juce::uint32) random.nextInt() | 0xff000000));
+    CHECK(chat::pack(noise).length() <= (int) chat::largestPicture * 4 / 3 + 4);
+
+    juce::StringArray asked;
+    const auto web = [&](const juce::URL& address, size_t) -> juce::MemoryBlock
+    {
+        const auto url = address.toString(true);
+        asked.add(url);
+        const juce::String html = "<meta property=og:title content='A Page'><meta property=og:image content='/pic.png'>";
+        if (url.contains("oembed")) return {"{\"title\":\"Me at the zoo\"}", 25};
+        if (url.endsWith("jpg") || url.endsWith("png")) return png.getMemoryBlock();
+        return {html.toRawUTF8(), html.getNumBytesAsUTF8()};
+    };
+    auto card = chat::lookUp("https://youtu.be/jNQXAC9IVRw", web);
+    CHECK(card.title == "Me at the zoo" && card.image.isValid() && asked.size() == 2);
+    asked.clear();
+    card = chat::lookUp("https://example.com/post?id=a%20b&c=d", web);
+    CHECK(card.title == "A Page" && card.image.isValid() && asked[0] == "https://example.com/post?id=a%20b&c=d" && asked[1] == "https://example.com/pic.png");
+}
+
+// Real sites and the real player, muted and off the screen: DAW_SHARE_CHECK_WEB=/path/to/name
+static void checkWeb(const juce::String& path)
+{
+    ShareProcessor owner;
+    const auto until = [](auto condition, int seconds)
+    {
+        for (int i = 0; i < seconds * 50 && ! condition(); ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+        return condition();
+    };
+    for (const auto* url : {"https://www.youtube.com/watch?v=jNQXAC9IVRw", "https://en.wikipedia.org/wiki/Roland_TR-808", "https://github.com/juce-framework/JUCE"})
+    {
+        const auto card = owner.lookUpLink(url);
+        std::cout << url << " -> \"" << card.title << "\" " << card.image.getWidth() << "x" << card.image.getHeight() << "\n";
+        CHECK(card.title.isNotEmpty());
+    }
+    owner.showChat = true;
+    owner.pairingFile = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("no_pairing_" + juce::Uuid().toString() + ".json");
+    std::unique_ptr<juce::AudioProcessorEditor> editor(owner.createEditor());
+    ChatPanel* found = nullptr;
+    for (auto* child : editor->getChildren()) if (auto* chatPanel = dynamic_cast<ChatPanel*>(child)) found = chatPanel;
+    CHECK(found != nullptr);
+    if (found == nullptr) return;
+    auto& panel = *found;
+    panel.silent = true;
+    editor->setTopLeftPosition(-3000, 100);
+    editor->addToDesktop(0);
+    editor->setVisible(true);
+    CHECK(ChatPanel::canPlay());
+    panel.play("https://youtu.be/jNQXAC9IVRw?t=3", "Me at the zoo");
+    CHECK(until([&] { return panel.playing() != nullptr; }, 2));
+    if (panel.playing() == nullptr) return;
+    const auto ask = [&](const char* script)
+    {
+        double value = -1.0;
+        bool answered = false;
+        panel.playing()->evaluateJavascript(script, [&](const juce::WebBrowserComponent::EvaluationResult& r) { if (const auto* v = r.getResult()) value = (double) *v; answered = true; });
+        until([&] { return answered; }, 5);
+        return value;
+    };
+    const auto position = [&] { return ask("(function(){var v=document.querySelector('video');return v?v.currentTime:-1})()"); };
+    CHECK(until([&] { return position() > 4.0; }, 25));
+    std::cout << "video at " << position() << " s, player " << panel.playing()->getWidth() << "x" << panel.playing()->getHeight() << "\n";
+    panel.cover(true);
+    until([] { return false; }, 1);
+    const double held = position();
+    until([] { return false; }, 2);
+    CHECK(held > 4.0 && std::abs(position() - held) < 0.05); // a request that covers the window stops the video
+    panel.cover(false);
+    until([] { return false; }, 1);
+    CHECK(position() >= held && panel.playing()->isVisible()); // where it was, not from the start
+    if (path != "1")
+    {
+        // The player is a system view that JUCE does not draw; its place is black here.
+        juce::File file(path + "-player.png"); file.deleteFile();
+        juce::FileOutputStream out(file);
+        juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), out);
+    }
+    panel.closeVideo();
+    CHECK(panel.playing() == nullptr);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    checkChatText();
+    if (const auto path = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_CHECK_WEB", {}); path.isNotEmpty())
+    {
+        checkWeb(path);
+        if (failures == 0) std::cout << "web OK\n";
+        return failures == 0 ? 0 : 1;
+    }
     const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("processor_test_" + juce::Uuid().toString());
     folder.createDirectory();
     const auto source = folder.getChildFile("bass loop.wav");
@@ -67,6 +198,65 @@ int main()
     CHECK(waitFor([&] { return guest.snapshot().code.isNotEmpty(); }, 20));
     host.applyReply(guest.snapshot().code);
     CHECK(waitFor([&] { return host.snapshot().open && guest.snapshot().open; }, 30));
+
+    // The conversation: text both ways, and a preview that only the sender looks up.
+    {
+        using Fate = chat::Message::Fate;
+        std::atomic<int> hostLooked {0}, guestLooked {0};
+        juce::Image picture(juce::Image::RGB, 480, 270, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g(picture);
+            g.setGradientFill({juce::Colours::orange, 0, 0, juce::Colours::purple, 480, 270, false});
+            g.fillAll();
+        }
+        host.lookUpLink = [&](const juce::String& url) { ++hostLooked; return url == "https://youtu.be/jNQXAC9IVRw?t=5" ? chat::Card {"Me at the zoo", picture} : chat::Card(); };
+        guest.lookUpLink = [&](const juce::String&) { ++guestLooked; return chat::Card(); };
+        CHECK(waitFor([&] { return host.snapshot().theyChat && guest.snapshot().theyChat; }, 10));
+        CHECK(! host.say("  \n ") && host.messages().empty());
+        const juce::String words = juce::String::fromUTF8("yo \xf0\x9f\x94\xa5 \"check\" this\nhttps://youtu.be/jNQXAC9IVRw?t=5");
+        CHECK(host.say(words));
+        CHECK(waitFor([&] { const auto m = guest.messages(); return m.size() == 1 && m[0].card.image.isValid(); }, 10));
+        CHECK(waitFor([&] { return host.messages()[0].fate == Fate::delivered && host.messages()[0].card.image.isValid(); }, 5));
+        const auto got = guest.messages();
+        CHECK(got[0].text == words && ! got[0].mine && got[0].card.title == "Me at the zoo" && got[0].card.image.getWidth() == 480);
+        CHECK(guest.snapshot().chatUnread == 1 && ! guest.snapshot().chatLatest.containsChar('\n') && hostLooked == 1);
+        CHECK(guest.say("that kick is crazy, run it back from the second verse"));
+        CHECK(guest.say(juce::String::repeatedString(juce::String::fromUTF8("\xf0\x9f\x94\xa5"), 5000))); // the longest there is, cut to the limit
+        CHECK(waitFor([&] { return host.messages().size() == 3; }, 10));
+        CHECK(host.messages()[2].text.length() == chat::longest && guestLooked == 0);
+        CHECK(host.say("look at https://example.com/@you") && waitFor([&] { return guest.messages().size() == 4; }, 5));
+        CHECK(waitFor([&] { return hostLooked == 2; }, 5));
+        guest.readChat();
+        CHECK(guest.snapshot().chatUnread == 0);
+        host.lookUpLink = guest.lookUpLink = [](const juce::String&) { return chat::Card(); }; // the counters end here
+        if (const auto path = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT_CHAT", {}); path.isNotEmpty())
+        {
+            const auto shoot = [&](ShareProcessor& side, const char* name, bool open, int width, int height)
+            {
+                side.showChat = open;
+                std::unique_ptr<juce::AudioProcessorEditor> editor(side.createEditor());
+                if (width > 0) editor->setSize(width, height);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(400);
+                juce::File file(path + "-" + name + ".png"); file.deleteFile();
+                juce::FileOutputStream out(file);
+                CHECK(juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), out));
+                side.showChat = false;
+            };
+            host.say("ok bet"); host.say("sending the stems now");
+            guest.say("say less. also https://en.wikipedia.org/wiki/Roland_TR-808 for the history");
+            CHECK(waitFor([&] { return guest.messages().size() == 7 && host.messages().size() == 7; }, 5));
+            shoot(guest, "unread", false, 0, 0);
+            shoot(host, "host", true, 0, 0);
+            shoot(guest, "guest", true, 0, 0);
+            shoot(guest, "smallest", true, 880, 420);
+            Rendezvous web; // the one picture that uses the network
+            host.lookUpLink = [&](const juce::String& url) { return chat::lookUp(url, [&](const juce::URL& address, size_t limit) { return web.read(address, limit); }); };
+            host.say("https://www.youtube.com/watch?v=jNQXAC9IVRw");
+            CHECK(waitFor([&] { return guest.messages().back().card.image.isValid(); }, 20));
+            shoot(guest, "youtube", true, 0, 0);
+            host.lookUpLink = [](const juce::String&) { return chat::Card(); };
+        }
+    }
 
     host.sendFile(source);
     CHECK(waitFor([&] { return guest.snapshot().offerName.isNotEmpty(); }, 10));

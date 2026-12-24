@@ -1,4 +1,5 @@
 #pragma once
+#include "ChatPanel.h"
 #include "PluginProcessor.h"
 #include "Updates.h"
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -84,6 +85,8 @@ private:
     };
     void timerCallback() override;
     void refresh();
+    void limitSize();
+    static constexpr int chatWidth = 340; // what opening it adds to the window
     Look look; // before the controls that use it
     ShareProcessor& share;
     bool joining = false; // Join was pressed and no code has been entered yet
@@ -110,6 +113,8 @@ private:
     juce::Colour tone;               // of the state dot; transparent while there is no session
     juce::Rectangle<int> dot;
     juce::uint32 copiedUntil = 0;
+    ChatPanel chat {share};
+    juce::TextButton chatButton;
     OfferPanel offer;
     PausePanel pause;
     std::array<juce::TextButton, 4> contacts; // the most recent people

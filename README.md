@@ -35,6 +35,12 @@ Either person can press Ask to Pause, for example when the other is in a booth w
 
 Two people who have connected once with 0.5.7 or later no longer need a code. The start screen lists the people you know by the name they entered, and says who has DAW Share open. Press a name to ask for a session; the request appears in their window, and you connect when they accept. It waits up to three minutes. The list is kept on your computer in `pairing-people.json`, next to the saved pairing.
 
+## Chat, links and videos
+
+Press Chat while you are connected. A panel opens beside the controls where you can type or paste text and links; Return sends and Shift-Return starts a new line. A link shows the title and picture of the page. The computer that sends the link looks them up and sends them along, so receiving a link contacts nobody until you press Open or Play. The site shown under a title is taken from the link itself. A YouTube link plays inside the panel. The video plays on your own computer's output and is not part of what you send live, and the other person starts it on their side. It pauses while a request covers the window. A right click on a message copies it.
+
+Messages go directly between the two computers like everything else, are not saved, and are gone when the plugin or the app closes or when you connect with someone else. A message that did not arrive says so and can be sent again. Both people need 0.5.8 or later. On Windows the player uses the Microsoft Edge WebView2 runtime, which Windows 11 includes; without it, videos open in the browser.
+
 ## Record and send
 
 Put the plugin on the master bus (or on the one track you want heard), press Record, play, and press Stop and Send. The other person accepts once, then hears a lower-quality preview while you record and receives the full recording (32-bit float WAV) when you stop. Your copies stay in `~/Music/DAW Share/My takes`, and a take that cannot be delivered waits there until the connection returns. A take is limited to 30 minutes. The preview is for listening, not for playing together, because of the network and buffering delay. The standalone app can listen but cannot record. Both people need 0.5.0 or later.
@@ -67,19 +73,21 @@ cmake --build build --parallel 8
 ctest --test-dir build --output-on-failure
 ```
 
-Without the two source-directory options CMake fetches the pinned releases. On macOS OpenSSL is taken from `/opt/homebrew/opt/openssl@3` unless `OPENSSL_ROOT_DIR` is set. Artifacts are in `build/DawShare_artefacts/Debug/`. Plugins are not installed or signed by the build.
+Without the two source-directory options CMake fetches the pinned releases. On macOS OpenSSL is taken from `/opt/homebrew/opt/openssl@3` unless `OPENSSL_ROOT_DIR` is set. Artifacts are in `build/DawShare_artefacts/Debug/`. Plugins are not installed or signed by the build. On Windows the YouTube player needs the `Microsoft.Web.WebView2` NuGet package; `JUCE_WEBVIEW2_PACKAGE_LOCATION` names the folder that holds it.
 
 ## Structure
 
 - `src/Transfer.*`: connection setup after libdatachannel's copy-paste example, pasted-code encoding, chunked sending with backpressure, incremental SHA-256, receiving to disk.
 - `src/PluginProcessor.*`: audio passthrough, plus ownership of the connection so a transfer survives the host closing and reopening the editor. Network and disk work never run in `processBlock`.
-- `src/PluginEditor.*`: native interface (no web view).
+- `src/PluginEditor.*`: the native interface; `src/Style.h` holds its colours and sizes.
+- `src/ChatPanel.*`: the conversation and the YouTube player, which is the only web view.
+- `src/Chat.h`: messages, finding links in them, and looking up what a link leads to.
 - `src/Live.h`: capture, take recording, the Opus preview and the listener's timeline with its measured delay.
 - `src/Playback.h`: playback of incoming audio while the DAW is not calling the plugin.
 - `src/Updates.h`: the check for a newer release and for a second installed copy.
 - `src/Pairing.h`: the saved identity and descriptions used to reconnect.
 - `tests/transfer_test.cpp`: two peers in one process exchange codes and move a generated file; pass a size in MiB as the first argument.
-- `tests/processor_test.cpp`: two processors driven through the editor's calls, including a host `reset()` during an open connection.
+- `tests/processor_test.cpp`: two processors driven through the editor's calls, including a host `reset()` during an open connection. With `DAW_SHARE_CHECK_WEB=1` it instead looks up real pages and plays a real YouTube video, muted and off the screen.
 
 ## Limits
 

@@ -51,23 +51,49 @@ public:
     {
         juce::WebInputStream stream(url, post);
         stream.withExtraHeaders("Content-Type: text/plain").withConnectionTimeout(timeoutMs);
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            if (stopping) return {};
-            active = &stream;
-        }
         Response response;
-        if (stream.connect(nullptr))
+        run(stream, [&]
         {
             response.status = stream.getStatusCode();
             response.body = stream.readEntireStreamAsString();
-        }
-        std::lock_guard<std::mutex> guard(lock);
-        active = nullptr;
+        });
         return response;
     }
 
+    // At most limit bytes of a page or picture; empty unless the server says it is there.
+    juce::MemoryBlock read(const juce::URL& url, size_t limit)
+    {
+        juce::WebInputStream stream(url, false);
+        stream.withExtraHeaders("User-Agent: Mozilla/5.0 (compatible; link preview)").withConnectionTimeout(8000);
+        juce::MemoryBlock data;
+        run(stream, [&]
+        {
+            if (stream.getStatusCode() != 200) return;
+            const auto until = juce::Time::getMillisecondCounter() + 15000;
+            char part[16384];
+            while (data.getSize() < limit && ! stopping && juce::Time::getMillisecondCounter() < until)
+            {
+                const int got = stream.read(part, (int) juce::jmin(sizeof(part), limit - data.getSize()));
+                if (got <= 0) break;
+                data.append(part, (size_t) got);
+            }
+        });
+        return data;
+    }
+
 private:
+    void run(juce::WebInputStream& stream, const std::function<void()>& connected)
+    {
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (stopping) return;
+            active = &stream;
+        }
+        if (stream.connect(nullptr)) connected();
+        std::lock_guard<std::mutex> guard(lock);
+        active = nullptr;
+    }
+
     std::thread worker;
     std::mutex lock;
     juce::WebInputStream* active = nullptr;

@@ -1,31 +1,10 @@
 #include "PluginEditor.h"
+#include "Style.h"
+
+using namespace style;
 
 namespace
 {
-// Text on every fill has a contrast of at least 4.5 to 1.
-const juce::Colour background(0xff1e1e20), panel(0xff3a3a3c), raised(0xff2a2a2c), text(0xfff5f5f7), muted(0xffaeaeb2), accent(0xff0071e3),
-    onFill(0xffffffff), stopping(0xffd70015), danger(0xffff6961), good(0xff30d158), warning(0xffffb340), hairline(0x1fffffff);
-constexpr float corner = 6.0f;
-constexpr int margin = 20, controlHeight = 30;
-
-juce::Font face(float points, bool bold = false)
-{
-    return juce::Font(juce::FontOptions(juce::Font::getSystemUIFontName(), points, bold ? juce::Font::bold : juce::Font::plain).withPointHeight(points));
-}
-
-void colour(juce::TextButton& button, juce::Colour fill, juce::Colour label = text)
-{
-    button.setColour(juce::TextButton::buttonColourId, fill);
-    button.setColour(juce::TextButton::textColourOffId, label);
-}
-
-// The one button of a view that most people press next.
-void prominent(juce::TextButton& button, bool is)
-{
-    colour(button, is ? accent : panel, is ? onFill : text);
-    button.getProperties().set("prominent", is);
-}
-
 juce::String sizeText(uint64_t bytes)
 {
     return bytes >= (1ull << 30) ? juce::String((double) bytes / (1 << 30), 2) + " GiB"
@@ -304,7 +283,7 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     receivedHeading.setText("Received. Drag a file onto a track.", juce::dontSendNotification);
 
     for (auto* button : {&startButton, &joinButton, &reconnectButton, &endButton, &connectButton, &copyButton, &pasteButton,
-                         &sendButton, &liveButton, &recordButton, &listenButton, &pauseButton, &updateButton, &networkButton})
+                         &chatButton, &sendButton, &liveButton, &recordButton, &listenButton, &pauseButton, &updateButton, &networkButton})
     {
         addChildComponent(*button);
         colour(*button, panel);
@@ -426,21 +405,38 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
         refresh();
     };
     addChildComponent(pause);
+    addChildComponent(chat);
+    chatButton.onClick = [this]
+    {
+        share.showChat = ! share.showChat;
+        const int width = getWidth() + (share.showChat ? chatWidth : -chatWidth);
+        limitSize();
+        setSize(width, getHeight());
+        refresh();
+        if (share.showChat) chat.write();
+    };
     pause.agree.onClick = [this] { share.agreeToPause(); refresh(); };
     setResizable(true, true);
-    setResizeLimits(560, 420, 1200, 900);
-    setSize(640, 500);
+    limitSize();
+    setSize(640 + (share.showChat ? chatWidth : 0), 500);
     startTimerHz(10);
     refresh();
 }
 
 ShareEditor::~ShareEditor() { stopTimer(); setLookAndFeel(nullptr); }
 
+// The chat takes its width beside everything else, so nothing moves or is covered when it opens.
+void ShareEditor::limitSize()
+{
+    const int more = share.showChat ? ChatPanel::narrowest : 0;
+    setResizeLimits(560 + more, 420, 1200 + more, 900);
+}
+
 void ShareEditor::paint(juce::Graphics& g)
 {
     g.fillAll(background);
     g.setColour(hairline);
-    g.fillRect(0, footerLine, getWidth(), 1);
+    g.fillRect(0, footerLine, chat.isVisible() ? chat.getX() : getWidth(), 1);
     if (tone.isTransparent()) return;
     g.setColour(tone);
     g.fillEllipse(dot.toFloat());
@@ -452,6 +448,7 @@ void ShareEditor::resized()
     offer.setBounds(getLocalBounds());
     pause.setBounds(getLocalBounds());
     auto area = getLocalBounds();
+    if (chat.isVisible()) chat.setBounds(area.removeFromRight(juce::jlimit(juce::jmin(ChatPanel::narrowest, getWidth() / 2), ChatPanel::widest, getWidth() - 640)));
     auto footer = area.removeFromBottom(32).reduced(margin, 5);
     footerLine = area.getBottom();
     networkButton.setBounds(footer.removeFromRight(100).translated(8, 0)); // its text ends at the margin
@@ -474,6 +471,7 @@ void ShareEditor::resized()
 
     auto top = area.removeFromTop(controlHeight);
     if (endButton.isVisible()) endButton.setBounds(top.removeFromRight(104));
+    if (chatButton.isVisible()) chatButton.setBounds(top.removeFromRight(endButton.isVisible() ? 112 : 104).withTrimmedRight(endButton.isVisible() ? 8 : 0));
     if (! tone.isTransparent())
     {
         dot = top.removeFromLeft(10).withSizeKeepingCentre(10, 10);
@@ -682,6 +680,12 @@ void ShareEditor::refresh()
     pasteButton.setVisible((entering && ! shortCodes) || (longCode && s.hosting && s.code.isNotEmpty()));
     pasteButton.setButtonText(entering ? "Paste Code" : "Paste Reply");
 
+    chatButton.setVisible(s.open || lost || s.chatVersion > 0 || share.showChat);
+    chatButton.setButtonText(share.showChat ? "Hide Chat" : s.chatUnread > 0 ? "Chat (" + juce::String(s.chatUnread) + ")" : juce::String("Chat"));
+    prominent(chatButton, ! share.showChat && s.chatUnread > 0);
+    chat.setVisible(share.showChat);
+    chat.update(s);
+
     const bool canCapture = s.open || lost;
     sendButton.setVisible(s.open);
     liveButton.setVisible(share.canStream && (canCapture || s.live));
@@ -757,6 +761,7 @@ void ShareEditor::refresh()
                                                                                        : "Run the installer, then restart your DAW.";
     else if (message.isEmpty() && release.version.isNotEmpty()) message = "You have " + juce::String(DAW_SHARE_VERSION) + ". A newer version is out.";
     else if (message.isEmpty() && extraCopy.isNotEmpty()) message = "A second copy is installed, and your DAW may load the old one: " + extraCopy;
+    else if (message.isEmpty() && s.chatUnread > 0 && ! share.showChat) message = "New message: " + s.chatLatest;
     if (s.takesWaiting > 0)
         message << (message.isEmpty() ? "" : "  ") << s.takesWaiting << (s.takesWaiting == 1 ? " take waiting to be sent" : " takes waiting to be sent");
     notice.setText(message, juce::dontSendNotification);
@@ -777,6 +782,7 @@ void ShareEditor::refresh()
     const bool pausing = s.open && s.pauseAsked;
     pause.setVisible(pausing);
     if (pausing) { pause.toFront(false); pause.repaint(); }
+    chat.cover(pausing || offer.isVisible());
 
     resized();
 }
