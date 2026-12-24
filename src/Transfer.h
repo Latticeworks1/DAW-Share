@@ -41,6 +41,8 @@ public:
         std::function<void()> closed;                  // it failed or ended; reported once
         std::function<void()> left;                    // they disconnected on purpose
         std::function<void(const std::string& name, bool verified)> delivered; // outcome of a sent take
+        std::function<void(int liveFormat, const std::string& version)> introduced; // versions before 0.5.3 never do
+        std::function<void()> played;                  // they have just played audio of mine
     };
 
     Transfer(Events handlers, std::string directory) : Transfer(std::move(handlers), std::move(directory), Identity()) {}
@@ -70,6 +72,13 @@ public:
     bool sendLive(const std::byte* data, size_t size, double bytesPerSecond, double window);
     bool sendClip(const std::string& path); // false if it could not be started
     bool isSending() const { return sending; }
+
+    // The live audio format changes whenever an older version could no longer play it.
+    static constexpr int liveFormat = 2;
+    void introduce(const std::string& version);
+    void reportPlayed();
+    // Uncompressed audio of mine has reached a plugin that understands it.
+    bool liveArrived() const { return liveAcked > 0; }
 
     // Keeps the other side informed that this one is alive. silentMs is the time since anything arrived from them;
     // it stays zero for a peer that never pings.

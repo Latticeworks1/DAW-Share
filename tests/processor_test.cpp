@@ -1,5 +1,6 @@
 // Drives two ShareProcessor instances through the same calls the editor makes: host, join, reply, send, receive.
 #include "PluginProcessor.h"
+#include "Updates.h"
 #include <juce_cryptography/juce_cryptography.h>
 
 #include <algorithm>
@@ -178,21 +179,43 @@ int main()
                 std::this_thread::sleep_until(next += std::chrono::milliseconds(10));
             }
         };
+        // From half a second in, once the delay has been measured.
         const auto lossless = [&]
         {
-            const auto start = std::search(got.begin(), got.end(), sent.begin(), sent.begin() + 64);
-            return (size_t) (got.end() - start) >= sent.size() && std::equal(sent.begin(), sent.end(), start);
+            const auto from = sent.begin() + 24000;
+            const auto start = std::search(got.begin(), got.end(), from, from + 64);
+            return got.end() - start >= sent.end() - from && std::equal(from, sent.end(), start);
         };
+        const auto previewsBefore = guest.incoming.stream.previewFramesPlayed(), arrivedBefore = guest.incoming.stream.previewFramesArrived();
         host.startLive();
         CHECK(host.snapshot().live);
         CHECK(waitFor([&] { return host.snapshot().theyAccept; }, 10));
+        CHECK(!host.snapshot().theyHear); // accepted, but nothing has played yet
         stream(150, true);
+        CHECK(host.snapshot().theyHear && guest.snapshot().hearing);
         stream(100, false);
         CHECK(lossless()); // including peaks above full scale
         // The preview travelled with it, and on a connection that keeps up almost none of it was needed.
-        CHECK(guest.incoming.stream.previewFramesArrived() > 48000);
-        CHECK(guest.incoming.stream.previewFramesPlayed() < 4800);
+        CHECK(guest.incoming.stream.previewFramesArrived() - arrivedBefore > 48000);
+        CHECK(guest.incoming.stream.previewFramesPlayed() - previewsBefore < 4800);
         CHECK(!host.snapshot().liveDropping);
+        CHECK(host.snapshot().peerVersion == DAW_SHARE_VERSION && !host.snapshot().peerOlder && !host.snapshot().liveMismatch);
+
+        // While the listener exports, their audio stays out of the file. The same call outside an export has it.
+        const auto listenerPeak = [&](bool exporting)
+        {
+            guest.setNonRealtime(exporting);
+            got.clear();
+            stream(60, true);
+            guest.setNonRealtime(false);
+            float p = 0;
+            for (auto v : got) p = std::max(p, std::abs(v));
+            return p;
+        };
+        CHECK(listenerPeak(false) > 0.5f);
+        CHECK(listenerPeak(true) == 0.0f);
+        stream(30, true);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
         CHECK(outputsOpen == 0);
 
         // The listener's DAW stops calling the plugin: its own output takes the audio over, still sample for sample.
@@ -267,9 +290,45 @@ int main()
             if (error.isNotEmpty()) std::cerr << error << "\n";
             CHECK(error.isEmpty());
             juce::MessageManager::getInstance()->runDispatchLoopUntil(1000);
+            // Started on another device, it moves to the default one. Only the test's own output changes.
+            auto& devices = device.devices();
+            const auto usual = devices.getAudioDeviceSetup().outputDeviceName;
+            for (const auto& name : devices.getCurrentDeviceTypeObject()->getDeviceNames(false))
+            {
+                if (name == usual) continue;
+                auto setup = devices.getAudioDeviceSetup();
+                setup.outputDeviceName = name;
+                if (devices.setAudioDeviceSetup(setup, false).isNotEmpty()) continue;
+                CHECK(devices.getAudioDeviceSetup().outputDeviceName == name);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(2500);
+                CHECK(devices.getAudioDeviceSetup().outputDeviceName == usual);
+                const auto blocks = silent.blocksAskedByOwnOutput();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(500);
+                CHECK(silent.blocksAskedByOwnOutput() > blocks);
+                std::cout << "moved from " << name << " back to " << usual << "\n";
+                break;
+            }
             std::cout << "default output asked for " << silent.blocksAskedByOwnOutput() << " blocks in one second\n";
             CHECK(silent.blocksAskedByOwnOutput() > 10);
         }
+        // The sender's DAW moves to another sample rate in the middle of the stream, as when its device changes.
+        host.prepareToPlay(44100.0, 441);
+        std::vector<float> after;
+        for (int b = 0; b < 200; ++b)
+        {
+            juce::AudioBuffer<float> tone(2, 441), heardBlock(2, 480);
+            for (int i = 0; i < 441; ++i, phase += juce::MathConstants<double>::twoPi * 440.0 / 44100.0)
+                for (int ch = 0; ch < 2; ++ch) tone.setSample(ch, i, 0.5f * (float) std::sin(phase));
+            host.processBlock(tone, midi);
+            heardBlock.clear();
+            guest.processBlock(heardBlock, midi);
+            if (b >= 100) after.insert(after.end(), heardBlock.getReadPointer(0), heardBlock.getReadPointer(0) + 480);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        int rising = 0;
+        for (size_t i = 1; i < after.size(); ++i) rising += after[i - 1] < 0.0f && after[i] >= 0.0f;
+        std::cout << "after the sender moved to 44.1 kHz: " << rising << " Hz\n";
+        CHECK(std::abs(rising - 440) < 25);
         host.stopLive();
         CHECK(waitFor([&] { return !host.snapshot().live; }, 5));
         CHECK(host.snapshot().takesWaiting == 0); // going live writes no file
@@ -317,6 +376,20 @@ int main()
         CHECK(waitFor([&] { return late.snapshot().error.isNotEmpty(); }, 10));
         caller.hostRoom(); // restarting while waiting must cancel cleanly
         caller.endSession();
+    }
+
+    // A release is offered only if it is newer and has this computer's installer.
+    {
+        const juce::String url = "https://github.com/Latticeworks1/DAW-Share/releases/download/v0.10.0/setup.exe";
+        const juce::String json = "{\"tag_name\":\"v0.10.0\",\"assets\":[{\"name\":\"setup.exe\",\"browser_download_url\":\"" + url + "\"}]}";
+        CHECK(Updates::parse(json, "0.9.9", "setup.exe").version == "0.10.0");
+        CHECK(Updates::parse(json, "0.9.9", "setup.exe").installer == url);
+        CHECK(Updates::parse(json, "0.10.0", "setup.exe").version.isEmpty());
+        CHECK(Updates::parse(json, "0.11.0", "setup.exe").version.isEmpty());
+        CHECK(Updates::parse(json, "0.9.9", "other.pkg").version.isEmpty());
+        CHECK(Updates::parse(json.replace("github.com/Latticeworks1", "example.com"), "0.9.9", "setup.exe").version.isEmpty());
+        CHECK(Updates::parse("not json", "0.9.9", "setup.exe").version.isEmpty());
+        CHECK(!Updates::isNewer("nonsense", "0.0.1") && !Updates::isNewer({}, "0.0.1"));
     }
 
     // A garbage code surfaces an error without crashing.

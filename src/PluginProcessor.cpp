@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Updates.h"
 
 namespace
 {
@@ -8,6 +9,9 @@ constexpr int pingEveryMs = 2000;
 constexpr int hostAttemptMs = 25000;   // the two sides retry at different periods so that their attempts overlap
 constexpr int guestAttemptMs = 15000;
 constexpr int explainAfterMs = 60000;
+constexpr int introductionMs = 5000;   // a version that has not introduced itself by now is older than 0.5.3
+constexpr int noArrivalMs = 5000;      // live audio sent for this long with no receipt is not understood
+constexpr int heardLastsMs = 3000;     // reports of playback come once a second
 const char* const unreachable = "Peer unreachable";
 
 juce::int64 now() { return juce::Time::currentTimeMillis(); }
@@ -73,7 +77,13 @@ void ShareProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     midi.clear();
     // The input passes through; network and disk work never run here. Capture comes before the mix, so the other
     // side's audio is never recorded or sent back to them.
-    capture.push(buffer);
+    if (isNonRealtime())
+    {
+        // An export: their audio must not end up in the file, and what is rendered faster than it plays is not live.
+        // The DAW counts as stopped meanwhile, so their audio moves to the own output.
+        return;
+    }
+    capture.push(buffer, hostRate);
     incoming.fromHost(buffer, hostRate);
 }
 
@@ -105,6 +115,9 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
         mine = ++generation;
         openedFlag = closedFlag = asked = false;
         state.theyAccept = state.liveOffered = false;
+        state.peerVersion = {};
+        peerFormat = 0;
+        openedAt = heardAt = streamingSince = 0;
         inFlight = {};
     }
     const auto record = [this, mine](std::function<void()> change)
@@ -159,7 +172,7 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
         {
             state.theyAccept = accepted;
             declined = !accepted;
-            state.status = accepted ? "They can hear you" : "They are not listening. Recordings stay in My takes.";
+            state.status = accepted ? "They accepted" : "They are not listening. Recordings stay in My takes.";
         });
     };
     events.delivered = [this, record](const std::string& name, bool verified)
@@ -176,6 +189,11 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
     };
     events.audio = [this](const std::byte* data, size_t size) { incoming.arrived(); preview.push(data, size); };
     events.pcm = [this](const std::byte* data, size_t size) { incoming.arrived(); incoming.stream.push(data, size); };
+    events.introduced = [this, record](int format, const std::string& version)
+    {
+        record([&] { peerFormat = format; state.peerVersion = juce::String(version).retainCharacters("0123456789."); });
+    };
+    events.played = [this, record] { record([&] { heardAt = now(); }); };
     events.opened = [this, record] { record([&] { openedFlag = true; }); };
     events.closed = [this, record] { record([&] { closedFlag = true; }); };
     events.left = [this, record] { record([&] { state.theyLeft = true; closedFlag = true; }); };
@@ -378,11 +396,13 @@ void ShareProcessor::connected()
         state.theyLeft = state.slow = false;
         state.error = {};
         tryingSince = 0;
+        openedAt = now();
         save = pairing;
         current = transfer;
         listening = state.listening;
     }
     save.save(pairingFile);
+    if (current) current->introduce(DAW_SHARE_VERSION);
     if (listening && current) current->respondLive(true); // consent carries over to the same paired machine
 }
 
@@ -416,6 +436,7 @@ void ShareProcessor::startSupervisor()
 
 void ShareProcessor::supervise()
 {
+    juce::int64 lastReport = 0;
     while (!quit)
     {
         juce::Thread::sleep(50);
@@ -440,6 +461,7 @@ void ShareProcessor::supervise()
                 { std::lock_guard<std::mutex> guard(lock); state.liveOffered = false; }
                 current->respondLive(true);
             }
+            if (current && incoming.playing() && now() - lastReport >= 1000) { lastReport = now(); current->reportPlayed(); }
             if (current && now() - lastPing >= pingEveryMs) { lastPing = now(); current->ping(); }
         }
         else if (phase == Phase::connecting)
@@ -498,6 +520,8 @@ void ShareProcessor::beginCapture(bool live)
         if (hostRate <= 0.0) { state.error = "Start audio in your DAW first."; return; }
         (live ? state.live : state.recording) = true;
         streaming = live;
+        newCapture = true;
+        heardAt = streamingSince = 0;
         state.liveDropping = false;
         state.takeSeconds = 0.0;
         state.error = {};
@@ -516,9 +540,10 @@ void ShareProcessor::recordLoop()
     live::TakeRecorder take(receiveFolder().getChildFile("My takes"));
     live::PreviewEncoder encoder;
     // Frames captured so far, at the sender's rate. It only advances, so a later stream never reuses a position.
-    uint64_t position = 1u << 20, takePosition = 0;
+    uint64_t position = 1u << 20;
     std::vector<float> frames((size_t) live::blockFrames * 2);
     std::vector<std::byte> packet;
+    double rate = 0.0;
     juce::int64 droppedAt = 0;
     const auto finish = [&]
     {
@@ -533,7 +558,6 @@ void ShareProcessor::recordLoop()
     while (!quit)
     {
         const bool on = capture.active;
-        const double rate = hostRate;
         std::shared_ptr<Transfer> current;
         bool listening = false;
         {
@@ -543,14 +567,22 @@ void ShareProcessor::recordLoop()
         }
         while (capture.ready() >= (on ? live::blockFrames : 1) && !quit)
         {
-            const int count = capture.pop(frames.data(), live::blockFrames);
+            const double before = rate;
+            const int count = capture.pop(frames.data(), live::blockFrames, rate);
+            // The gap tells the listener that this is another stream, whose timing has to be measured afresh.
+            if (newCapture.exchange(false) || std::abs(rate - before) > 0.5) position += (uint64_t) (rate * 6.0);
+            const auto at = position;
+            position += (uint64_t) count;
+            if (listening && current)
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                if (streamingSince == 0) streamingSince = now();
+            }
             if (streaming)
             {
-                const auto at = position;
-                position += (uint64_t) count;
                 if (!listening || !current) continue;
                 const auto wireRate = (uint32_t) std::llround(rate);
-                encoder.push(frames.data(), count, rate, at, wireRate,
+                encoder.push(frames.data(), count, rate, at,
                              [&](const std::byte* data, size_t size) { current->sendAudio(data, size); });
                 packet.resize(live::liveHeaderBytes + (size_t) count * 2 * sizeof(float));
                 std::memcpy(packet.data(), &wireRate, 4);
@@ -569,9 +601,8 @@ void ShareProcessor::recordLoop()
                 break;
             }
             if (on && listening && current)
-                encoder.push(frames.data(), count, rate, takePosition, 0,
+                encoder.push(frames.data(), count, rate, at,
                              [&](const std::byte* data, size_t size) { current->sendAudio(data, size); });
-            takePosition += (uint64_t) count;
         }
         if (streaming)
         {
@@ -620,8 +651,8 @@ void ShareProcessor::recordLoop()
     // The session is ending: what is still queued is written, so the take stays on disk.
     while (capture.ready() > 0)
     {
-        const int count = capture.pop(frames.data(), live::blockFrames);
-        if (take.isOpen()) take.add(frames.data(), count, take.sampleRate());
+        const int count = capture.pop(frames.data(), live::blockFrames, rate);
+        if (take.isOpen() && std::abs(take.sampleRate() - rate) < 0.5) take.add(frames.data(), count, take.sampleRate());
     }
     take.close();
 }
@@ -730,6 +761,17 @@ ShareProcessor::SessionState ShareProcessor::snapshot() const
     copy.canReconnect = saved;
     copy.hostStalled = (state.recording || state.live) && incoming.stalled();
     copy.ownOutput = output != nullptr;
+    if (copy.open)
+    {
+        const auto time = now();
+        const bool silentAboutVersion = peerFormat == 0 && openedAt != 0 && time - openedAt > introductionMs;
+        const bool nothingArrives = state.live && streamingSince != 0 && time - streamingSince > noArrivalMs && !transfer->liveArrived();
+        copy.theyHear = heardAt != 0 && time - heardAt < heardLastsMs;
+        copy.hearing = state.listening && incoming.playing();
+        copy.liveMismatch = peerFormat != 0 ? peerFormat != Transfer::liveFormat : silentAboutVersion && nothingArrives;
+        copy.cannotReport = silentAboutVersion && transfer->liveArrived();
+        copy.peerOlder = silentAboutVersion || Updates::isNewer(DAW_SHARE_VERSION, state.peerVersion.isEmpty() ? DAW_SHARE_VERSION : state.peerVersion);
+    }
     return copy;
 }
 

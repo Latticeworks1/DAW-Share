@@ -305,6 +305,8 @@ void Transfer::fail(const std::string& message)
 }
 
 void Transfer::ping() { send("P"); }
+void Transfer::introduce(const std::string& version) { send("I|" + std::to_string(liveFormat) + "|" + version); }
+void Transfer::reportPlayed() { send("HEARD"); }
 
 int Transfer::silentMs() const { return peerPings && wasOpen ? (int) (milliseconds() - lastHeard.load()) : 0; }
 
@@ -461,6 +463,14 @@ void Transfer::onMessage(rtc::message_variant data)
     {
         const auto& text = std::get<std::string>(data);
         if (text == "P") peerPings = true;
+        else if (text == "HEARD") { if (events.played) events.played(); }
+        else if (text.rfind("I|", 0) == 0)
+        {
+            const auto bar = text.find('|', 2);
+            int format = 0;
+            if (bar == std::string::npos || std::from_chars(text.data() + 2, text.data() + bar, format).ec != std::errc()) return;
+            if (events.introduced) events.introduced(format, text.substr(bar + 1, 16));
+        }
         else if (text == "BYE") { if (events.left) events.left(); }
         else if (text.rfind("V|", 0) == 0 || text.rfind("X|", 0) == 0)
         {

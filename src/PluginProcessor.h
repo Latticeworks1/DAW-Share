@@ -41,7 +41,13 @@ public:
         bool liveDropping = false;  // their connection cannot keep up
         double takeSeconds = 0.0;
         int takesWaiting = 0;       // recorded here and not yet confirmed by them
-        bool theyAccept = false;    // they hear my preview and receive my takes
+        bool theyAccept = false;    // they agreed to hear me and to receive my takes
+        bool theyHear = false;      // their plugin reports that it is playing my audio
+        bool cannotReport = false;  // my audio reaches them, but their version cannot say whether it plays
+        bool hearing = false;       // their audio is playing here
+        bool liveMismatch = false;  // their version cannot exchange live audio with this one
+        juce::String peerVersion;   // empty until they say; versions before 0.5.3 never do
+        bool peerOlder = false;
         bool liveOffered = false, listening = false; // theirs
         juce::StringArray clips;                  // received files, newest first
         juce::String offerName; // non-empty while a file is waiting to be accepted
@@ -132,16 +138,19 @@ private:
     Pairing pairing;                    // guarded by lock
     std::shared_ptr<Transfer> transfer; // guarded by lock; released only on the message, supervisor or recorder thread
     int generation = 0;                 // of the current transfer; guarded by lock
+    juce::int64 openedAt = 0, heardAt = 0, streamingSince = 0; // guarded by lock
+    int peerFormat = 0;                 // guarded by lock; 0 until they say
     bool openedFlag = false, closedFlag = false, asked = false, declined = false; // guarded by lock
     juce::Array<juce::File> takes;      // waiting to be confirmed; guarded by lock
     juce::String inFlight;              // the take being sent; guarded by lock
     juce::int64 nextAttempt = 0, lastPing = 0, tryingSince = 0; // guarded by lock
 
     live::Capture capture;
-    live::PreviewDecoder preview {incoming.player, incoming.stream};
+    live::PreviewDecoder preview {incoming.stream};
     std::unique_ptr<playback::Output> output; // message thread
     juce::uint32 retryOutputAt = 0;             // message thread
     std::atomic<bool> streaming {false}; // what is captured goes out live and is not written to a take
+    std::atomic<bool> newCapture {false};
     std::atomic<double> hostRate {0.0};
     std::thread supervisor, recorder;
     std::atomic<bool> quit {false};

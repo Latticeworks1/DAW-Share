@@ -20,9 +20,8 @@ private:
         Window() : DocumentWindow("DAW Share", juce::Colour(0xff0d1117), allButtons)
         {
             processor.canStream = false;
-            devices.initialise(0, 2, nullptr, true);
             output.setProcessor(&processor);
-            devices.addAudioCallback(&output);
+            device.open();
             setUsingNativeTitleBar(true);
             setContentOwned(processor.createEditor(), true);
             setResizable(true, false);
@@ -33,14 +32,13 @@ private:
         ~Window() override
         {
             clearContentComponent();
-            devices.removeAudioCallback(&output);
             output.setProcessor(nullptr);
         }
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
     private:
         ShareProcessor processor;
-        juce::AudioDeviceManager devices;
         juce::AudioProcessorPlayer output;
+        playback::DefaultOutput device {output};
     };
     std::unique_ptr<Window> window;
 };

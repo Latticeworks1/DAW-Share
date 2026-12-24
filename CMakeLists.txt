@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DawShare VERSION 0.5.2 LANGUAGES C CXX)
+project(DawShare VERSION 0.5.3 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON) # the static dependencies are linked into shared plugin modules
@@ -73,7 +73,7 @@ unset(BUILD_TESTING)
 
 set(DAW_SHARE_SERVER "https://daw-share-codes-92848558.us-central1.run.app" CACHE STRING
     "URL of the short-code server (server/); empty keeps the long pasted codes")
-add_compile_definitions(DAW_SHARE_SERVER="${DAW_SHARE_SERVER}")
+add_compile_definitions(DAW_SHARE_SERVER="${DAW_SHARE_SERVER}" DAW_SHARE_VERSION="${PROJECT_VERSION}")
 
 set(FORMATS VST3 Standalone)
 if(APPLE)

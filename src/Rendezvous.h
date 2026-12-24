@@ -44,8 +44,13 @@ public:
         juce::URL url(server() + path);
         const bool post = body.isNotEmpty();
         if (post) url = url.withPOSTData(body);
+        return fetch(url, post, 35000);
+    }
+
+    Response fetch(const juce::URL& url, bool post, int timeoutMs)
+    {
         juce::WebInputStream stream(url, post);
-        stream.withExtraHeaders("Content-Type: text/plain").withConnectionTimeout(35000);
+        stream.withExtraHeaders("Content-Type: text/plain").withConnectionTimeout(timeoutMs);
         {
             std::lock_guard<std::mutex> guard(lock);
             if (stopping) return {};

@@ -133,13 +133,14 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     receivedHeading.setText("Received. Drag a file onto a track.", juce::dontSendNotification);
 
     for (auto* button : {&startButton, &joinButton, &reconnectButton, &endButton, &connectButton, &copyButton, &pasteButton,
-                         &sendButton, &liveButton, &recordButton, &listenButton})
+                         &sendButton, &liveButton, &recordButton, &listenButton, &updateButton})
     {
         addChildComponent(*button);
         colour(*button, panel);
     }
     colour(connectButton, accent, background);
     colour(sendButton, accent, background);
+    colour(updateButton, accent, background);
     for (auto& handle : drags) { addChildComponent(handle); colour(handle, panel); }
     addChildComponent(bar);
     bar.setColour(juce::ProgressBar::foregroundColourId, accent);
@@ -208,6 +209,12 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
         refresh();
     };
     listenButton.onClick = [this] { share.respondToLive(false); refresh(); };
+    updateButton.onClick = [this]
+    {
+        if (juce::URL(updateLink).launchInDefaultBrowser()) updateOpened = true;
+        refresh();
+    };
+    if (const auto copies = Updates::installedCopies(); copies.size() > 1) extraCopy = copies[1].getFullPathName();
     addChildComponent(offer);
     offer.onAnswer = [this](bool accepted)
     {
@@ -236,7 +243,9 @@ void ShareEditor::resized()
 {
     offer.setBounds(getLocalBounds());
     auto area = getLocalBounds().reduced(20);
-    notice.setBounds(area.removeFromBottom(36));
+    auto bottom = area.removeFromBottom(36);
+    if (updateButton.isVisible()) updateButton.setBounds(bottom.removeFromRight(160).withTrimmedLeft(10));
+    notice.setBounds(bottom);
 
     auto top = area.removeFromTop(32);
     if (endButton.isVisible()) endButton.setBounds(top.removeFromRight(110));
@@ -328,9 +337,12 @@ void ShareEditor::refresh()
     if (s.open)
     {
         title = "Connected";
-        instruction = s.live ? (s.theyAccept ? "They are hearing your audio." : "Waiting for them to accept your audio.")
+        instruction = s.live ? (! s.theyAccept ? "Waiting for them to accept your audio."
+                               : s.theyHear ? "They are hearing your audio."
+                               : s.cannotReport ? "Your audio is reaching them. Their version cannot confirm that it plays."
+                                                : "They accepted. Nothing is playing on their side.")
                     : s.recording ? "Recording. They get the take when you stop."
-                    : s.listening ? "You are hearing their audio."
+                    : s.listening ? (s.hearing ? "You are hearing their audio." : "You accepted. Nothing of theirs is playing.")
                                   : "Send a file, or drop one on this window.";
         if (s.route.startsWith("Connected directly"))
             instruction << "\n" << s.route.replace("Connected directly", "Direct link") << ".";
@@ -426,10 +438,27 @@ void ShareEditor::refresh()
 
     juce::String message = s.status;
     auto ink = muted;
-    if (s.hostStalled) { message = s.live ? "Your DAW stopped. They hear nothing." : "Your DAW stopped. Not recording."; ink = danger; }
-    else if (s.liveDropping) { message = "Their connection is slow; parts play at preview quality."; ink = warning; }
+    if (s.hostStalled) { message = s.live ? "Your DAW has stopped or is exporting. They hear nothing." : "Your DAW has stopped or is exporting. Not recording."; ink = danger; }
+    else if (s.liveMismatch && (s.live || s.recording || s.listening))
+    {
+        message = "Live audio needs the same DAW Share on both sides. " + juce::String(s.peerOlder ? "They need to update." : "You need to update.");
+        ink = danger;
+    }
+    else if (s.liveDropping && (s.theyHear || s.cannotReport)) { message = "Their connection is slow; parts play at preview quality."; ink = warning; }
     else if (s.error.isNotEmpty()) { message = s.error; ink = danger; }
     else if (s.ownOutput) message = "DAW stopped: playing on default output.";
+    else if (message.isEmpty() && s.peerOlder)
+        message = "They have an older DAW Share" + (s.peerVersion.isEmpty() ? juce::String() : " (" + s.peerVersion + ")") + ". Ask them to update.";
+
+    updates->check();
+    auto release = updates->available();
+    if (release.version.isEmpty() && Updates::isNewer(s.peerVersion, DAW_SHARE_VERSION)) release = {s.peerVersion, Updates::page()};
+    updateLink = release.installer;
+    updateButton.setVisible(release.version.isNotEmpty());
+    updateButton.setButtonText("Update to " + release.version);
+    if (message.isEmpty() && updateOpened) message = "Run the installer, then restart your DAW.";
+    else if (message.isEmpty() && release.version.isNotEmpty()) message = "You have " + juce::String(DAW_SHARE_VERSION) + ". A newer version is out.";
+    else if (message.isEmpty() && extraCopy.isNotEmpty()) message = "A second copy is installed, and your DAW may load the old one: " + extraCopy;
     if (s.takesWaiting > 0)
         message << (message.isEmpty() ? "" : "  -  ") << s.takesWaiting << (s.takesWaiting == 1 ? " take waiting to be sent" : " takes waiting to be sent");
     notice.setText(message, juce::dontSendNotification);

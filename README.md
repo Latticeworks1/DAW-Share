@@ -29,15 +29,21 @@ The code is needed once. If either side quits, disconnects or loses the network,
 
 ## Go live
 
-Put the plugin last on the master bus and press Go live. The other person accepts once and then hears your output until you press Stop live, with no time limit and no file written. The audio is uncompressed 32-bit float stereo at your project's sample rate, about 3.1 Mbit/s at 48 kHz, on a channel that resends lost packets. When both sides run at the same sample rate the samples arrive unaltered; otherwise they are resampled with a windowed sinc. A 96 kbit/s preview travels alongside, and the listener plays it wherever the uncompressed audio has not arrived in time, so a slow moment lowers the quality and the sound continues. Playback starts a quarter of a second behind, lengthens the delay up to one second if it runs short, and corrects it during quiet passages. On a slow connection the sender's window says that parts play at preview quality. Live audio needs 0.5.2 or later on both sides.
+Put the plugin last on the master bus and press Go live. The other person accepts once and then hears your output until you press Stop live, with no time limit and no file written. The audio is uncompressed 32-bit float stereo at your project's sample rate, about 3.1 Mbit/s at 48 kHz, on a channel that resends lost packets. When both sides run at the same sample rate the samples arrive unaltered; otherwise they are resampled with a windowed sinc. Either side may change its sample rate or audio device while live: the sound returns within a third of a second. A 96 kbit/s preview travels alongside, and the listener plays it wherever the uncompressed audio has not arrived in time, so a slow moment lowers the quality and the sound continues. The listener measures how unevenly packets arrive and stays only that far behind, plus two of their DAW's audio blocks; when the delay needs to change, playback crossfades to a nearby point a few hundredths of a second away. The sender's window says "They are hearing your audio" only while the other plugin reports that it is playing it. While you export a project, their audio is left out of the file and nothing is sent, provided your DAW tells plugins that it is exporting. Live audio needs 0.5.2 or later on both sides; if the versions do not match, the window says who has to update.
 
 ## Record and send
 
 Put the plugin on the master bus (or on the one track you want heard), press Record, play, and press Stop and send. The other person accepts once, then hears a lower-quality preview while you record and receives the full recording (32-bit float WAV) when you stop. Your copies stay in `~/Music/DAW Share/My takes`, and a take that cannot be delivered waits there until the connection returns. A take is limited to 30 minutes. The preview is for listening, not for playing together, because of the network and buffering delay. The standalone app can listen but cannot record. Both people need 0.5.0 or later.
 
+## Updates
+
+From 0.5.3 on, the window shows an Update button when a newer release is out, or when the person you are connected to has one. The button opens the installer download in your browser; run it and restart your DAW. The installer replaces the version you have, and your saved connection and received files are kept. If it finds a second copy in your personal plugin folder, which a DAW may load instead, Windows asks before removing it and the Mac installer moves it to the Trash. To look for updates the window asks GitHub for the latest release when it opens and every six hours; nothing about you is sent beyond the request itself.
+
+To publish an update, run `scripts/release.sh 0.5.4`. It sets the version, tags and pushes; GitHub builds and tests all platforms and publishes the release only if every one passes.
+
 ## While your DAW is in the background
 
-Live audio and recording previews are normally heard through the plugin. When the DAW stops processing it, for example because FL Studio's Auto close setting released the audio device, DAW Share plays them on your computer's default output and returns them to the DAW when processing resumes. On Windows this happens only while another program is in front. Your own live audio and recordings come from the DAW, so they pause while it is stopped and the window says so. To avoid that, turn off Auto close in FL Studio's Audio settings and Smart disable in the DAW Share wrapper menu.
+Live audio and recording previews are normally heard through the plugin. When the DAW stops processing it, for example because FL Studio's Auto close setting released the audio device, DAW Share plays them on your computer's default output and returns them to the DAW when processing resumes. That output, and the standalone app, follow the computer when its default device changes or is unplugged. On Windows this happens only while another program is in front. Your own live audio and recordings come from the DAW, so they pause while it is stopped and the window says so. To avoid that, turn off Auto close in FL Studio's Audio settings and Smart disable in the DAW Share wrapper menu.
 
 ## Connection
 
@@ -62,8 +68,9 @@ Without the two source-directory options CMake fetches the pinned releases. On m
 - `src/Transfer.*`: connection setup after libdatachannel's copy-paste example, pasted-code encoding, chunked sending with backpressure, incremental SHA-256, receiving to disk.
 - `src/PluginProcessor.*`: audio passthrough, plus ownership of the connection so a transfer survives the host closing and reopening the editor. Network and disk work never run in `processBlock`.
 - `src/PluginEditor.*`: native interface (no web view).
-- `src/Live.h`: capture, take recording, the Opus preview and the listener's timeline.
+- `src/Live.h`: capture, take recording, the Opus preview and the listener's timeline with its measured delay.
 - `src/Playback.h`: playback of incoming audio while the DAW is not calling the plugin.
+- `src/Updates.h`: the check for a newer release and for a second installed copy.
 - `src/Pairing.h`: the saved identity and descriptions used to reconnect.
 - `tests/transfer_test.cpp`: two peers in one process exchange codes and move a generated file; pass a size in MiB as the first argument.
 - `tests/processor_test.cpp`: two processors driven through the editor's calls, including a host `reset()` during an open connection.
@@ -73,4 +80,4 @@ Without the two source-directory options CMake fetches the pinned releases. On m
 - One file is sent at a time per direction; there is no resume after a dropped connection.
 - File types are not inspected or restricted, so accept only files you expect.
 - A transfer ends if the DAW unloads the plugin instance or the app quits.
-- Measured on one machine over loopback: 200 MiB at about 28 MiB/s and 2 GiB at about 23 MiB/s. Windows and macOS builds are tested in CI. Transfers between two real networks and use inside a running DAW are untested.
+- Measured on one machine over loopback: 200 MiB at about 28 MiB/s and 2 GiB at about 23 MiB/s. Windows and macOS builds are tested in CI. A connection between two real networks has been made; live audio between them is untested.

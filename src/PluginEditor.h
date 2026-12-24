@@ -1,5 +1,6 @@
 #pragma once
 #include "PluginProcessor.h"
+#include "Updates.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 
 class ShareEditor final : public juce::AudioProcessorEditor,
@@ -56,6 +57,11 @@ private:
     juce::TextButton connectButton {"Connect"}, copyButton {"Copy code"}, pasteButton;
     juce::TextButton sendButton {"Send file..."}, liveButton {"Go live"}, recordButton {"Record"}, listenButton {"Stop listening"};
     const bool shortCodes = Rendezvous::server().isNotEmpty();
+    juce::SharedResourcePointer<Updates> updates;
+    juce::TextButton updateButton;
+    juce::String updateLink;
+    bool updateOpened = false;
+    juce::String extraCopy;          // where a second installed copy is, if there is one
     double progress = 0.0;
     juce::ProgressBar bar {progress};
     std::array<DragHandle, 6> drags; // newest received files first
