@@ -1,0 +1,14 @@
+#!/bin/bash
+# Copies of DAW Share in the user's own folders are loaded instead of the ones just installed, so they are moved to the
+# Trash. This runs as that user, never as root, and a copy that cannot be moved is left where it is.
+USER_NAME=$(stat -f %Su /dev/console)
+[ -n "$USER_NAME" ] && [ "$USER_NAME" != root ] || exit 0
+HOME_DIR=$(dscl . -read "/Users/$USER_NAME" NFSHomeDirectory | sed 's/^NFSHomeDirectory: *//')
+[ -d "$HOME_DIR/.Trash" ] || exit 0
+STAMP=$(date +%Y-%m-%d-%H%M%S)
+for COPY in "Library/Audio/Plug-Ins/VST3/DAW Share.vst3" "Library/Audio/Plug-Ins/Components/DAW Share.component" "Applications/DAW Share.app"; do
+    [ -d "$HOME_DIR/$COPY" ] || continue
+    NAME=$(basename "$COPY")
+    sudo -u "$USER_NAME" mv "$HOME_DIR/$COPY" "$HOME_DIR/.Trash/${NAME%.*} $STAMP.${NAME##*.}" || true
+done
+exit 0

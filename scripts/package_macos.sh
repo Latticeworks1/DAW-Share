@@ -42,5 +42,14 @@ mkdir -p "$PKG_ROOT/Library/Audio/Plug-Ins/VST3" "$PKG_ROOT/Library/Audio/Plug-I
 cp -R "$STAGE/DAW Share.vst3" "$PKG_ROOT/Library/Audio/Plug-Ins/VST3/"
 cp -R "$STAGE/DAW Share.component" "$PKG_ROOT/Library/Audio/Plug-Ins/Components/"
 cp -R "$STAGE/DAW Share.app" "$PKG_ROOT/Applications/"
-pkgbuild --root "$PKG_ROOT" --identifier audio.local.daw-share.pkg --version "$VERSION" --install-location / "$DIST_DIR/DAW-Share-macOS-${ARCH}.pkg"
+# By default the installer would put the app wherever an older copy already is, instead of in Applications.
+pkgbuild --analyze --root "$PKG_ROOT" "$BUILD_DIR/components.plist"
+for ((i = 0; ; i++)); do
+    /usr/libexec/PlistBuddy -c "Print :$i" "$BUILD_DIR/components.plist" >/dev/null 2>&1 || break
+    # Only the app has this setting; plugins are never relocated.
+    if /usr/libexec/PlistBuddy -c "Print :$i:BundleIsRelocatable" "$BUILD_DIR/components.plist" >/dev/null 2>&1; then
+        /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" "$BUILD_DIR/components.plist"
+    fi
+done
+pkgbuild --root "$PKG_ROOT" --component-plist "$BUILD_DIR/components.plist" --scripts installer/macos --identifier audio.local.daw-share.pkg --version "$VERSION" --install-location / "$DIST_DIR/DAW-Share-macOS-${ARCH}.pkg"
 echo "Packaged: DAW-Share-macOS-${ARCH}.zip and .pkg in $DIST_DIR (ad-hoc signed, not notarized)"

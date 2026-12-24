@@ -14,7 +14,22 @@ permissions:
   contents: write
 
 jobs:
+  # A tag starts as a draft, so the download links and the update notice never point at a release without its files.
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          grep -q "project(DawShare VERSION ${TAG#v} " CMakeLists.txt || { echo "$TAG does not match the version in CMakeLists.txt" >&2; exit 1; }
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "DAW Share $TAG" --generate-notes
+
   macos:
+    needs: draft
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +66,7 @@ jobs:
           gh release upload "$TAG" dist/DAW-Share-macOS-*.zip dist/DAW-Share-macOS-*.pkg --clobber --repo "${{ github.repository }}"
 
   windows:
+    needs: draft
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -98,10 +114,13 @@ jobs:
         run: |
           $dll = "$env:CommonProgramFiles\VST3\DAW Share.vst3\Contents\x86_64-win\DAW Share.vst3"
           $exe = "$env:ProgramFiles\DAW Share\DAW Share.exe"
+          $old = "$env:LOCALAPPDATA\Programs\Common\VST3\DAW Share.vst3"
+          New-Item -ItemType Directory -Force "$old\Contents" | Out-Null
           $p = Start-Process "dist\DAW-Share-windows-setup.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
           if (-not (Test-Path $dll)) { throw "plugin not installed at $dll" }
           if (-not (Test-Path $exe)) { throw "standalone app missing" }
+          if (Test-Path $old) { throw "the per-user copy was left behind" }
           $app = Start-Process $exe -PassThru
           Start-Sleep 5
           if ($app.HasExited) { throw "standalone app exited with code $($app.ExitCode)" }
@@ -126,3 +145,13 @@ jobs:
           TAG="${{ github.event.inputs.tag }}"
           if [ -z "$TAG" ]; then TAG="${GITHUB_REF#refs/tags/}"; fi
           gh release upload "$TAG" dist/DAW-Share-windows.zip dist/DAW-Share-windows-setup.exe --clobber --repo "${{ github.repository }}"
+
+  publish:
+    needs: [macos, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${GITHUB_REF#refs/tags/}" --draft=false --latest --repo "${{ github.repository }}"
