@@ -121,6 +121,17 @@ jobs:
           if (-not (Test-Path $dll)) { throw "plugin not installed at $dll" }
           if (-not (Test-Path $exe)) { throw "standalone app missing" }
           if (Test-Path $old) { throw "the per-user copy was left behind" }
+          $version = (Get-Item $dll).VersionInfo.FileVersion
+          if (-not "$version".StartsWith($env:VERSION)) { throw "the plugin says version $version" } # read by the restart notice
+          # A program that has the plugin open, as a DAW does, must be noticed by the installer.
+          $holder = Start-Process pwsh -PassThru -ArgumentList '-NoProfile','-Command',"[Runtime.InteropServices.NativeLibrary]::Load('$dll'); Start-Sleep 120"
+          Start-Sleep 5
+          if ($holder.HasExited) { throw "the plugin could not be held open" }
+          $log = "$PWD\installer.log"
+          Start-Process "dist\DAW-Share-windows-setup.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$log`"" -Wait
+          Stop-Process -Id $holder.Id -Force -ErrorAction SilentlyContinue
+          Select-String -Path $log -Pattern 'RestartManager' | ForEach-Object { $_.Line }
+          if (-not (Select-String -Path $log -Pattern 'RestartManager found an application' -Quiet)) { throw "the installer did not notice the open plugin" }
           $app = Start-Process $exe -PassThru
           Start-Sleep 5
           if ($app.HasExited) { throw "standalone app exited with code $($app.ExitCode)" }

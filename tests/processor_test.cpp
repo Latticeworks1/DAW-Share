@@ -535,6 +535,24 @@ int main()
         CHECK(Updates::parse(json, "0.9.9", "other.pkg").version.isEmpty());
         CHECK(Updates::parse(json.replace("github.com/Latticeworks1", "example.com"), "0.9.9", "setup.exe").version.isEmpty());
         CHECK(Updates::parse("not json", "0.9.9", "setup.exe").version.isEmpty());
+       #if JUCE_MAC
+        // A copy replaced on disk is reported until the restart, also after an older reading of the same place.
+        const auto place = folder.getChildFile("DAW Share.vst3");
+        const auto put = [&](const juce::String& version)
+        {
+            place.getChildFile("Contents").createDirectory();
+            place.getChildFile("Contents/Info.plist").replaceWithText("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleName</key><string>DAW Share</string>"
+                "<key>CFBundleShortVersionString</key><string>" + version + "</string></dict></plist>");
+        };
+        CHECK(Updates::waiting({place}, "0.5.7").isEmpty()); // not there
+        put("0.5.7");
+        CHECK(Updates::versionOf(place) == "0.5.7" && Updates::waiting({place}, "0.5.7").isEmpty());
+        put("0.5.10");
+        CHECK(Updates::waiting({folder.getChildFile("none.vst3"), place}, "0.5.7") == "0.5.10");
+        CHECK(Updates::waiting({place}, "0.6.0").isEmpty());
+        const auto real = juce::File("~/Library/Audio/Plug-Ins/VST3/DAW Share.vst3"); // where there is one, it can be read
+        CHECK(!real.exists() || Updates::isNewer(Updates::versionOf(real), "0.0.1"));
+       #endif
         CHECK(!Updates::isNewer("nonsense", "0.0.1") && !Updates::isNewer({}, "0.0.1"));
     }
 

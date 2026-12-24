@@ -22,6 +22,8 @@ AppSupportURL=https://github.com/Latticeworks1/DAW-Share/issues
 DefaultDirName={autopf}\DAW Share
 DisableDirPage=yes
 DisableProgramGroupPage=yes
+; A DAW that has the plugin open keeps it from being replaced. Setup looks only at .exe, .dll and .chm files unless told.
+CloseApplicationsFilter=*.exe,*.dll,*.vst3
 UninstallDisplayName=DAW Share {#AppVersion}
 LicenseFile={#RepoDir}\LICENSE
 PrivilegesRequired=admin

@@ -734,9 +734,27 @@ void ShareEditor::refresh()
     auto release = updates->available();
     if (release.version.isEmpty() && Updates::isNewer(s.peerVersion, DAW_SHARE_VERSION)) release = {s.peerVersion, Updates::page()};
     updateLink = release.installer;
+    if (const auto time = juce::Time::getMillisecondCounter(); lookedAt == 0 || time - lookedAt > 2000)
+    {
+        lookedAt = time;
+        newerInstalled = Updates::waiting(Updates::replacements(), DAW_SHARE_VERSION);
+    }
+    const bool restart = newerInstalled.isNotEmpty();
+    if (restart && ! Updates::isNewer(release.version, newerInstalled)) release = {};
     updateButton.setVisible(release.version.isNotEmpty());
     updateButton.setButtonText("Update to " + release.version);
-    if (message.isEmpty() && updateOpened) message = "Run the installer, then restart your DAW.";
+    // Nothing here changes until the restart, so this comes before any event, but not before a problem with the audio.
+    if (restart && (ink == muted || s.error.isNotEmpty()))
+    {
+        message = newerInstalled + " is installed. "
+                + (share.wrapperType == juce::AudioProcessor::wrapperType_Undefined || share.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+                       ? "Quit and reopen DAW Share to use it." : "Save your project and restart your DAW to use it.");
+        ink = warning;
+    }
+    // Windows cannot replace a plugin that a DAW has open.
+    else if (message.isEmpty() && updateOpened)
+        message = juce::SystemStats::getOperatingSystemType() & juce::SystemStats::Windows ? "Save your project and close your DAW, then run the installer."
+                                                                                       : "Run the installer, then restart your DAW.";
     else if (message.isEmpty() && release.version.isNotEmpty()) message = "You have " + juce::String(DAW_SHARE_VERSION) + ". A newer version is out.";
     else if (message.isEmpty() && extraCopy.isNotEmpty()) message = "A second copy is installed, and your DAW may load the old one: " + extraCopy;
     if (s.takesWaiting > 0)

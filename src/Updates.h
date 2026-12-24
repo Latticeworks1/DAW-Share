@@ -89,6 +89,51 @@ public:
         return found;
     }
 
+    // The version of a plugin or app on disk, which is not the one running if it was replaced meanwhile. macOS answers
+    // from memory for a bundle that is loaded, so its Info.plist is read directly.
+    static juce::String versionOf(const juce::File& installed)
+    {
+       #if JUCE_MAC
+        const auto plist = juce::parseXML(installed.getChildFile("Contents/Info.plist"));
+        if (const auto* fields = plist != nullptr ? plist->getChildByName("dict") : nullptr)
+            for (const auto* field : fields->getChildWithTagNameIterator("key"))
+                if (field->getAllSubText() == "CFBundleShortVersionString" && field->getNextElement() != nullptr)
+                    return field->getNextElement()->getAllSubText().trim();
+        return {};
+       #else
+        const auto file = installed.isDirectory() ? installed.getChildFile("Contents/x86_64-win/DAW Share.vst3") : installed;
+        const auto parts = juce::StringArray::fromTokens(file.getVersion(), ".", "");
+        return parts.size() < 3 ? juce::String() : parts[0] + "." + parts[1] + "." + parts[2]; // Windows keeps four numbers
+       #endif
+    }
+
+    // The newest version among these if it is newer than the one running, so that the DAW has to be restarted to use it.
+    static juce::String waiting(const juce::Array<juce::File>& places, const juce::String& running)
+    {
+        juce::String newest;
+        for (const auto& place : places)
+            if (const auto version = versionOf(place); isNewer(version, running) && isNewer(version, newest)) newest = version;
+        return newest;
+    }
+
+    // Where this copy was loaded from, and where an installer may have put a newer one of the same kind.
+    static juce::Array<juce::File> replacements()
+    {
+        const auto running = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+       #if JUCE_MAC
+        const auto bundle = running.getParentDirectory().getParentDirectory().getParentDirectory();
+        juce::Array<juce::File> places {bundle};
+        const juce::String folder = bundle.hasFileExtension("vst3") ? "Library/Audio/Plug-Ins/VST3"
+                                  : bundle.hasFileExtension("component") ? "Library/Audio/Plug-Ins/Components" : "Applications";
+        places.addIfNotAlreadyThere(juce::File("/" + folder).getChildFile(bundle.getFileName()));
+        places.addIfNotAlreadyThere(juce::File("~/" + folder).getChildFile(bundle.getFileName()));
+       #else
+        juce::Array<juce::File> places {running};
+        if (running.hasFileExtension("vst3")) places.addArray(installedCopies());
+       #endif
+        return places;
+    }
+
 private:
     mutable std::mutex lock;
     Release latest;

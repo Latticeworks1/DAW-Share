@@ -41,7 +41,7 @@ Put the plugin on the master bus (or on the one track you want heard), press Rec
 
 ## Updates
 
-From 0.5.3 on, the window shows an Update button when a newer release is out, or when the person you are connected to has one. The button opens the installer download in your browser; run it and restart your DAW. The installer replaces the version you have, and your saved connection and received files are kept. If it finds a second copy in your personal plugin folder, which a DAW may load instead, Windows asks before removing it and the Mac installer moves it to the Trash. To look for updates the window asks GitHub for the latest release when it opens and every six hours; nothing about you is sent beyond the request itself.
+From 0.5.3 on, the window shows an Update button when a newer release is out, or when the person you are connected to has one. The button opens the installer download in your browser; run it and restart your DAW. On Windows, close the DAW before you run it, because a plugin that is open cannot be replaced. If a newer version is installed while the old one is still running, the window says so until you restart. The installer replaces the version you have, and your saved connection and received files are kept. If it finds a second copy in your personal plugin folder, which a DAW may load instead, Windows asks before removing it and the Mac installer moves it to the Trash. To look for updates the window asks GitHub for the latest release when it opens and every six hours; nothing about you is sent beyond the request itself.
 
 To publish an update, run `scripts/release.sh 0.5.4`. It sets the version, tags and pushes; GitHub builds and tests all platforms and publishes the release only if every one passes.
 

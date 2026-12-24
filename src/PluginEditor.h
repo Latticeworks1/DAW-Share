@@ -98,6 +98,8 @@ private:
     juce::TextButton updateButton;
     juce::String updateLink;
     bool updateOpened = false;
+    juce::String newerInstalled;     // a version on disk that runs only after a restart
+    juce::uint32 lookedAt = 0;
     juce::String extraCopy;          // where a second installed copy is, if there is one
     NetworkPanel network;
     juce::TextButton networkButton;
