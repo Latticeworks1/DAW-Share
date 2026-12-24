@@ -32,6 +32,7 @@ ShareProcessor::~ShareProcessor()
 {
     stopTimer();
     output.reset();
+    boxes.stop();
     endSession();
 }
 
@@ -58,6 +59,7 @@ void ShareProcessor::reportPauseSeen()
 void ShareProcessor::timerCallback()
 {
     reportPauseSeen();
+    lookForRequests();
     bool listening = false;
     {
         std::lock_guard<std::mutex> guard(lock);
@@ -108,7 +110,12 @@ void ShareProcessor::getStateInformation(juce::MemoryBlock& destination)
     destination.reset(); // Connection codes and local paths stay out of DAW project state.
 }
 
-juce::AudioProcessorEditor* ShareProcessor::createEditor() { return new ShareEditor(*this); }
+juce::AudioProcessorEditor* ShareProcessor::createEditor()
+{
+    auto* editor = new ShareEditor(*this);
+    window = editor;
+    return editor;
+}
 
 juce::File ShareProcessor::receiveFolder()
 {
@@ -134,6 +141,8 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
         state.pauseRequest = SessionState::PauseRequest::none;
         state.peerVersion = {};
         peerFormat = 0;
+        met = {};
+        myNumber = People::randomHex();
         openedAt = heardAt = streamingSince = 0;
         inFlight = {};
     }
@@ -210,6 +219,11 @@ std::shared_ptr<Transfer> ShareProcessor::makeTransfer(const Transfer::Identity&
     {
         record([&] { peerFormat = format; state.peerVersion = juce::String(version).retainCharacters("0123456789."); });
     };
+    events.identified = [this, record](const std::string& id, const std::string& number, const std::string& name)
+    {
+        People::Person person {id, People::cleanName(juce::String::fromUTF8(name.c_str())), number, now()};
+        if (People::isHex(person.id) && People::isHex(person.secret)) record([&] { met = person; });
+    };
     events.played = [this, record] { record([&] { heardAt = now(); }); };
     events.pause = [this, record](Transfer::Pause what)
     {
@@ -256,6 +270,8 @@ void ShareProcessor::endSession()
         std::lock_guard<std::mutex> guard(lock);
         old = std::move(transfer);
         ++generation;
+        if (askedBox.isNotEmpty()) outbox.emplace_back("/rings/" + askedBox + "/cancel", "CANCEL");
+        askedBox = {};
         const auto received = state.clips;
         state = {};
         state.clips = received;
@@ -425,9 +441,12 @@ void ShareProcessor::connected()
     Pairing save;
     std::shared_ptr<Transfer> current;
     bool listening = false;
+    juce::String number;
     {
         std::lock_guard<std::mutex> guard(lock);
+        number = myNumber;
         openedFlag = false;
+        state.asking = {};
         state.phase = Phase::connected;
         state.reconnecting = true;
         state.theyLeft = state.slow = false;
@@ -440,6 +459,8 @@ void ShareProcessor::connected()
     }
     save.save(pairingFile);
     if (current) current->introduce(DAW_SHARE_VERSION);
+    useSavedPeople();
+    if (current) current->identify(people.myId().toStdString(), number.toStdString(), people.myName().toStdString());
     if (listening && current) current->respondLive(true); // consent carries over to the same paired machine
 }
 
@@ -499,6 +520,13 @@ void ShareProcessor::supervise()
                 { std::lock_guard<std::mutex> guard(lock); state.liveOffered = false; }
                 current->respondLive(true);
             }
+            People::Person person;
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                std::swap(person, met);
+                if (person.id.isNotEmpty()) person.secret = People::secretFrom(myNumber, person.secret);
+            }
+            if (person.id.isNotEmpty()) people.add(person);
             if (current && incoming.playing() && now() - lastReport >= 1000) { lastReport = now(); current->reportPlayed(); }
             if (current && now() - lastPing >= pingEveryMs) { lastPing = now(); current->ping(); }
         }
@@ -825,6 +853,153 @@ void ShareProcessor::joinRoom(const juce::String& typed)
     });
 }
 
+void ShareProcessor::useSavedPeople() const { people.use(pairingFile.getSiblingFile(pairingFile.getFileNameWithoutExtension() + "-people.json")); }
+
+void ShareProcessor::setMyName(const juce::String& name) { useSavedPeople(); people.setMyName(name); }
+
+// The request is a session like one started with a short code, left in the box of one person instead.
+void ShareProcessor::askToConnect(const juce::String& personId)
+{
+    useSavedPeople();
+    People::Person person;
+    for (const auto& p : people.list()) if (p.id == personId) person = p;
+    if (person.id.isEmpty()) return;
+    startHost();
+    const auto box = People::box(person, person.id);
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        state.viaRoom = true;
+        state.asking = person.name.isEmpty() ? juce::String("them") : person.name;
+        askedBox = box;
+    }
+    rendezvous.start([this, box, name = person.name.isEmpty() ? juce::String("They") : person.name]
+    {
+        const auto over = [&](const juce::String& message)
+        {
+            if (rendezvous.stopped()) return;
+            std::lock_guard<std::mutex> guard(lock);
+            askedBox = {};
+            state.askOver = true;
+            state.error = message;
+        };
+        const auto offer = waitForCode();
+        if (offer.isEmpty()) return;
+        const auto left = rendezvous.request("/rings/" + box, offer);
+        if (left.status != 201) return over("The code server did not take the request. Use a code instead.");
+        const auto note = [&](const juce::String& body) { std::lock_guard<std::mutex> guard(lock); state.askingHere = (bool) juce::JSON::parse(body)["here"]; };
+        note(left.body);
+        for (int failures = 0; !rendezvous.stopped();)
+        {
+            const auto reply = rendezvous.request("/rings/" + box + "/answer");
+            const auto answer = juce::JSON::parse(reply.body)["code"].toString();
+            if (reply.status == 200 && answer.isEmpty()) { failures = 0; note(reply.body); continue; }
+            if (reply.status == 200 && answer == "NO") return over(name + " cannot right now.");
+            if (reply.status == 200) { { std::lock_guard<std::mutex> guard(lock); askedBox = {}; } return applyReply(answer); }
+            if (reply.status == 404) return over(name + " did not answer.");
+            if (++failures >= 3) return over("Lost the code server. Use a code instead.");
+            juce::Thread::sleep(1000);
+        }
+    });
+}
+
+void ShareProcessor::answerRing(bool accept)
+{
+    Request from;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        std::swap(from, ring);
+        ++boxesSeen;
+        if (from.box.isEmpty()) return;
+        if (!accept) { outbox.emplace_back("/rings/" + from.box + "/answer", "NO"); return; }
+    }
+    endSession();
+    { std::lock_guard<std::mutex> guard(lock); state.viaRoom = state.lookingUp = true; }
+    rendezvous.start([this, from]
+    {
+        { std::lock_guard<std::mutex> guard(lock); state.lookingUp = false; }
+        join(from.code);
+        const auto answer = waitForCode();
+        if (answer.isEmpty()) return;
+        const auto status = rendezvous.request("/rings/" + from.box + "/answer", answer).status;
+        if (status == 204 || rendezvous.stopped()) return;
+        std::lock_guard<std::mutex> guard(lock);
+        state.askOver = true;
+        state.error = status == 404 ? "They stopped asking." : "The code server did not answer.";
+    });
+}
+
+// Message thread. Requests are looked for only while the window can be seen, so that "open" is true on the other side.
+void ShareProcessor::lookForRequests()
+{
+    juce::String over;
+    bool waiting = false;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (state.askOver) over = state.error;
+        waiting = state.phase == Phase::idle || state.asking.isNotEmpty();
+        if (!waiting && ring.box.isNotEmpty()) { ring = {}; ++boxesSeen; }
+    }
+    if (over.isNotEmpty())
+    {
+        endSession();
+        std::lock_guard<std::mutex> guard(lock);
+        state.error = over;
+    }
+    boxesWanted = waiting && windowShowing();
+    if (!boxesWanted || watching || Rendezvous::server().isEmpty()) return;
+    useSavedPeople();
+    watching = true;
+    boxes.start([this] { watchBoxes(); });
+}
+
+void ShareProcessor::watchBoxes()
+{
+    constexpr int everyMs = 4000;
+    for (juce::int64 next = 0; !boxes.stopped(); juce::Thread::sleep(100))
+    {
+        std::vector<std::pair<juce::String, juce::String>> sending;
+        int seen = 0;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            sending.swap(outbox);
+            seen = boxesSeen;
+        }
+        for (const auto& [path, body] : sending) boxes.request(path, body);
+        if (!boxesWanted)
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            ring = {};
+            hereNow.clear();
+            next = 0;
+            continue;
+        }
+        if (now() < next) continue;
+        next = now() + everyMs;
+        people.refresh();
+        const auto known = people.list();
+        if (known.empty()) continue;
+        juce::Array<juce::var> mine, theirs;
+        for (const auto& p : known) { mine.add(People::box(p, people.myId())); theirs.add(People::box(p, p.id)); }
+        auto* question = new juce::DynamicObject();
+        question->setProperty("mine", mine);
+        question->setProperty("theirs", theirs);
+        const auto reply = boxes.request("/rings/check", juce::JSON::toString(juce::var(question), true));
+        const auto json = juce::JSON::parse(reply.body);
+        std::lock_guard<std::mutex> guard(lock);
+        if (seen != boxesSeen) { next = 0; continue; } // answered meanwhile
+        ring = {};
+        hereNow.clear();
+        if (reply.status != 200) continue;
+        for (size_t i = 0; i < known.size(); ++i)
+        {
+            if (const auto* open = json["here"].getArray(); open != nullptr && open->contains(theirs[(int) i])) hereNow.insert(known[i].id);
+            if (const auto* rings = json["rings"].getArray())
+                for (const auto& r : *rings)
+                    if (ring.box.isEmpty() && r["box"] == mine[(int) i]) ring = {r["box"].toString(), r["code"].toString(), known[i].name};
+        }
+    }
+}
+
 void ShareProcessor::notePeer(const juce::String& theirCode)
 {
     std::string sdp;
@@ -844,8 +1019,13 @@ void ShareProcessor::notePeer(const juce::String& theirCode)
 ShareProcessor::SessionState ShareProcessor::snapshot() const
 {
     const bool saved = pairingFile.existsAsFile();
+    useSavedPeople();
     std::lock_guard<std::mutex> guard(lock);
     auto copy = state;
+    copy.myName = people.myName();
+    copy.rung = ring.box.isNotEmpty();
+    copy.ringFrom = ring.name;
+    for (const auto& p : people.list()) copy.people.add({p.id, p.name, hereNow.count(p.id) > 0});
     copy.open = state.phase == Phase::connected && transfer && transfer->isOpen();
     copy.takesWaiting = takes.size();
     copy.canReconnect = saved;

@@ -3,8 +3,10 @@
 #include "Playback.h"
 #include "Live.h"
 #include "Pairing.h"
+#include "People.h"
 #include "Rendezvous.h"
 #include "Transfer.h"
+#include <set>
 
 // The processor owns the session so that it continues while the host closes and reopens the editor. A session outlives
 // its connections: when one is lost, both sides keep making new ones from the saved pairing until they meet again or
@@ -55,6 +57,15 @@ public:
         juce::StringArray clips;                  // received files, newest first
         juce::String offerName; // non-empty while a file is waiting to be accepted
         uint64_t offerSize = 0;
+        // People this computer has connected with, most recent first, and requests to connect that need no code.
+        struct Contact { juce::String id, name; bool here = false; }; // here: their DAW Share window is open
+        juce::Array<Contact> people;
+        juce::String myName;
+        juce::String asking;                      // whom I am asking; empty when I am not
+        bool askingHere = false;
+        bool askOver = false;                     // they declined or did not answer; error says which
+        bool rung = false;                        // somebody is asking me
+        juce::String ringFrom;
         // Running totals for the network readout, which shows how they change over a second.
         struct Network
         {
@@ -96,6 +107,9 @@ public:
     // Short-code versions of the first exchange, used when a code server is configured.
     void hostRoom();
     void joinRoom(const juce::String& typed);       // a pasted long code is accepted as well
+    void askToConnect(const juce::String& personId);
+    void answerRing(bool accept);
+    void setMyName(const juce::String&);
     void sendFile(const juce::File&);
     void respondToOffer(bool accept);
     void startRecording();
@@ -123,7 +137,7 @@ public:
         return std::unique_ptr<playback::Output>(std::move(device));
     };
     // Whether the person here can see the plugin window. Replaced by tests.
-    std::function<bool()> windowShowing = [this] { auto* editor = getActiveEditor(); return editor != nullptr && editor->isShowing(); };
+    std::function<bool()> windowShowing = [this] { return window != nullptr && window->isShowing(); };
     // On Windows the DAW must find its device free when it comes to the front again, so it has to be elsewhere.
     std::function<bool()> hostAway = []
     {
@@ -137,6 +151,9 @@ public:
 private:
     void timerCallback() override; // opens and closes the own output, and reports whether a pause request can be seen
     void reportPauseSeen();
+    void lookForRequests();
+    void watchBoxes();
+    void useSavedPeople() const;
     std::shared_ptr<Transfer> makeTransfer(const Transfer::Identity&);
     std::shared_ptr<Transfer> link() const;
     void startSupervisor();
@@ -159,6 +176,14 @@ private:
     int generation = 0;                 // of the current transfer; guarded by lock
     juce::int64 openedAt = 0, heardAt = 0, streamingSince = 0; // guarded by lock
     juce::int64 pauseSentAt = 0;        // guarded by lock
+    juce::Component::SafePointer<juce::Component> window; // the latest editor; message thread
+    juce::String myNumber;              // of this connection, for the secret; guarded by lock
+    People::Person met;                 // guarded by lock; secret holds their number until it is saved
+    struct Request { juce::String box, code, name; } ring; // guarded by lock
+    juce::String askedBox;              // guarded by lock
+    std::set<juce::String> hereNow;     // ids, guarded by lock
+    std::vector<std::pair<juce::String, juce::String>> outbox; // path and body; guarded by lock
+    int boxesSeen = 0;                  // changes when a check under way is out of date; guarded by lock
     int pauseReported = -1;             // guarded by lock; whether they were told it is visible, -1 before the first report
     int peerFormat = 0;                 // guarded by lock; 0 until they say
     bool openedFlag = false, closedFlag = false, asked = false, declined = false; // guarded by lock
@@ -176,6 +201,9 @@ private:
     std::atomic<double> hostRate {0.0};
     std::thread supervisor, recorder;
     std::atomic<bool> quit {false};
+    mutable People people;
+    std::atomic<bool> boxesWanted {false}, watching {false};
+    Rendezvous boxes;      // looks for requests while the window is open and there is no connection
     Rendezvous rendezvous; // stopped first by endSession, because its job starts connections
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareProcessor)
 };

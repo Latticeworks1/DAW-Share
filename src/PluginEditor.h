@@ -63,7 +63,8 @@ private:
         OfferPanel();
         void show(const juce::String& fileName, uint64_t size);
         void showLive();
-        bool forLive = false;
+        void showRing(const juce::String& from);
+        enum class About { file, live, ring } about = About::file;
         void paint(juce::Graphics&) override;
         void resized() override;
         std::function<void(bool)> onAnswer;
@@ -109,6 +110,10 @@ private:
     juce::uint32 copiedUntil = 0;
     OfferPanel offer;
     PausePanel pause;
+    std::array<juce::TextButton, 4> contacts; // the most recent people
+    std::array<juce::Label, 4> contactStates;
+    juce::Label nameLabel;
+    juce::TextEditor nameEntry;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String lastError;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareEditor)

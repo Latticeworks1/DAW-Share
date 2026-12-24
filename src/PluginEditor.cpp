@@ -178,7 +178,7 @@ ShareEditor::OfferPanel::OfferPanel()
 
 void ShareEditor::OfferPanel::show(const juce::String& fileName, uint64_t size)
 {
-    forLive = false;
+    about = About::file;
     title = "They want to send you a file";
     name = fileName;
     extension = fileName.fromLastOccurrenceOf(".", false, false);
@@ -191,11 +191,23 @@ void ShareEditor::OfferPanel::show(const juce::String& fileName, uint64_t size)
 
 void ShareEditor::OfferPanel::showLive()
 {
-    forLive = true;
+    about = About::live;
     title = "They want you to hear their audio";
     name = "Live audio and recordings";
     extension = "wav";
     detail = "Recordings also arrive as WAV files";
+    setVisible(true);
+    toFront(false);
+    repaint();
+}
+
+void ShareEditor::OfferPanel::showRing(const juce::String& from)
+{
+    about = About::ring;
+    title = "Want to sesh?";
+    name = from.isEmpty() ? juce::String("Someone you connected with") : from;
+    extension = name.substring(0, 1);
+    detail = "They are asking now. No code is needed.";
     setVisible(true);
     toFront(false);
     repaint();
@@ -384,8 +396,28 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     offer.onAnswer = [this](bool accepted)
     {
         offer.setVisible(false);
-        if (offer.forLive) share.respondToLive(accepted); else share.respondToOffer(accepted);
+        if (offer.about == OfferPanel::About::ring) share.answerRing(accepted);
+        else if (offer.about == OfferPanel::About::live) share.respondToLive(accepted);
+        else share.respondToOffer(accepted);
+        refresh();
     };
+    for (auto& contact : contacts)
+    {
+        addChildComponent(contact);
+        colour(contact, panel);
+        contact.onClick = [this, &contact] { share.askToConnect(contact.getComponentID()); refresh(); };
+    }
+    for (auto& label : contactStates) style(label, 12.0f, good);
+    style(nameLabel, 12.0f, muted);
+    nameLabel.setText("Your name, as they see it", juce::dontSendNotification);
+    addChildComponent(nameEntry);
+    nameEntry.setTitle("Your name");
+    nameEntry.setFont(face(13.0f));
+    nameEntry.setIndents(8, 6);
+    nameEntry.setInputRestrictions(People::longestName);
+    nameEntry.setColour(juce::TextEditor::textColourId, text);
+    nameEntry.setText(share.snapshot().myName, false);
+    nameEntry.onTextChange = [this] { share.setMyName(nameEntry.getText()); };
     pauseButton.onClick = [this]
     {
         share.dismissMessage();
@@ -452,6 +484,14 @@ void ShareEditor::resized()
     detail.setBounds(area.removeFromTop(36));
     area.removeFromTop(12);
 
+    for (size_t i = 0; i < contacts.size(); ++i)
+        if (contacts[i].isVisible())
+        {
+            auto row = area.removeFromTop(controlHeight);
+            contacts[i].setBounds(row.removeFromLeft(240));
+            contactStates[i].setBounds(row.withTrimmedLeft(12).withTrimmedTop(7));
+            area.removeFromTop(8);
+        }
     for (auto* choice : {&reconnectButton, &startButton, &joinButton})
         if (choice->isVisible())
         {
@@ -459,6 +499,12 @@ void ShareEditor::resized()
             area.removeFromTop(8);
         }
 
+    if (nameEntry.isVisible())
+    {
+        auto row = area.removeFromTop(controlHeight);
+        nameEntry.setBounds(row.removeFromLeft(240));
+        nameLabel.setBounds(row.withTrimmedLeft(12).withTrimmedTop(7));
+    }
     if (roomCode.isVisible())
     {
         roomCode.setBounds(area.removeFromTop(64));
@@ -523,7 +569,7 @@ void ShareEditor::refresh()
     // Long codes are used without a code server, or when it failed during this exchange.
     const bool exchanging = waiting && ! s.reconnecting;
     const bool longCode = exchanging && ! (shortCodes && s.viaRoom && ! s.serverFailed);
-    const bool readingOut = exchanging && ! longCode && s.hosting && s.phase == Phase::awaitingReply;
+    const bool readingOut = exchanging && ! longCode && s.asking.isEmpty() && s.hosting && s.phase == Phase::awaitingReply;
     const juce::String slow = ! s.slow ? juce::String()
         : s.peerKnown && ! s.peerHasIPv6 ? "Still trying. Their network has no IPv6, so it depends on their router."
                                          : "Still trying. Both of you need IPv6, or routers that allow a direct connection.";
@@ -552,6 +598,12 @@ void ShareEditor::refresh()
         title = s.theyLeft ? "They disconnected" : "Reconnecting";
         instruction = slow.isNotEmpty() ? slow : juce::String("Waiting for them to come back. Leave this open; no code is needed.");
     }
+    else if (s.asking.isNotEmpty() && s.phase == Phase::awaitingReply)
+    {
+        title = "Asking " + s.asking;
+        instruction = s.askingHere ? "Your request is on their screen. You connect when they accept."
+                                   : "Their DAW Share is not open. The request waits three minutes for them to open it.";
+    }
     else if (readingOut)
     {
         title = s.room.isEmpty() ? "Getting a code" : "Read them this code";
@@ -578,7 +630,8 @@ void ShareEditor::refresh()
     else
     {
         title = "DAW Share";
-        instruction = s.canReconnect ? "Reconnect to the last person, or start again."
+        instruction = ! s.people.isEmpty() && shortCodes ? "Ask someone you know, or use a code with someone new."
+                    : s.canReconnect ? "Reconnect to the last person, or start again."
                                      : "One of you starts a session and reads out the code. The other joins with it.";
     }
     headline.setText(title, juce::dontSendNotification);
@@ -587,11 +640,34 @@ void ShareEditor::refresh()
     const auto dotColour = s.open ? good : idle && ! s.lookingUp ? juce::Colours::transparentBlack : warning;
     if (dotColour != tone) { tone = dotColour; repaint(); }
 
+    bool anyoneHere = false;
+    const bool knowsPeople = shortCodes && ! s.people.isEmpty();
+    // Rows between the instruction and the message line. What does not fit is left out, the least needed first.
+    int rows = (getHeight() - 184 - (share.showNetwork ? NetworkPanel::height + 12 : 0)) / (controlHeight + 8) - 2;
+    const int room = knowsPeople ? juce::jlimit(1, (int) contacts.size(), rows - (s.canReconnect ? 2 : 1)) : 0;
+    rows -= juce::jmin(room, s.people.size());
+    const bool offerReconnect = s.canReconnect && (rows > 0 || ! knowsPeople);
+    const bool offerName = shortCodes && rows > (offerReconnect ? 1 : 0);
+    for (size_t i = 0; i < contacts.size(); ++i)
+    {
+        const bool used = choosing && shortCodes && (int) i < juce::jmin(room, s.people.size());
+        contacts[i].setVisible(used);
+        contactStates[i].setVisible(used);
+        if (! used) continue;
+        const auto& person = s.people.getReference((int) i);
+        anyoneHere = anyoneHere || person.here;
+        contacts[i].setComponentID(person.id);
+        contacts[i].setButtonText("Ask " + (person.name.isEmpty() ? juce::String("Unnamed Person") : person.name) + " to Sesh");
+        prominent(contacts[i], person.here);
+        contactStates[i].setText(person.here ? "Has DAW Share open" : "", juce::dontSendNotification);
+    }
+    nameLabel.setVisible(choosing && offerName);
+    nameEntry.setVisible(choosing && offerName);
     startButton.setVisible(choosing);
     joinButton.setVisible(choosing);
-    reconnectButton.setVisible(choosing && s.canReconnect);
-    prominent(startButton, ! s.canReconnect);
-    prominent(reconnectButton, true);
+    reconnectButton.setVisible(choosing && offerReconnect);
+    prominent(startButton, ! anyoneHere && (knowsPeople || ! s.canReconnect));
+    prominent(reconnectButton, ! knowsPeople);
     endButton.setVisible(! choosing);
     endButton.setButtonText(entering ? "Back" : s.open ? "Disconnect" : lost ? "Stop" : "Cancel");
 
@@ -678,6 +754,7 @@ void ShareEditor::refresh()
 
     if (s.open && s.offerName.isNotEmpty()) offer.show(s.offerName, s.offerSize);
     else if (s.open && s.liveOffered) offer.showLive();
+    else if (! s.open && s.rung) offer.showRing(s.ringFrom);
     else offer.setVisible(false);
     const bool pausing = s.open && s.pauseAsked;
     pause.setVisible(pausing);

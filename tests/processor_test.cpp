@@ -432,6 +432,8 @@ int main()
         caller.pairingFile = folder.getChildFile("caller.json");
         friendSide.pairingFile = folder.getChildFile("friend.json");
         late.pairingFile = folder.getChildFile("late.json");
+        caller.setMyName("Maya");
+        friendSide.setMyName(" Sam Rivers\n");
         caller.hostRoom();
         CHECK(waitFor([&] { return caller.snapshot().room.length() == 6; }, 20));
         if (const auto path = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT_ROOM", {}); path.isNotEmpty())
@@ -444,6 +446,63 @@ int main()
         }
         friendSide.joinRoom(caller.snapshot().room.toLowerCase());
         CHECK(waitFor([&] { return caller.snapshot().open && friendSide.snapshot().open; }, 30));
+        // They know each other now, so the next session needs no code. Requests are seen only while a window is open.
+        const auto until = [](auto condition, int seconds)
+        {
+            for (int i = 0; i < seconds * 50 && !condition(); ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+            return condition();
+        };
+        const auto picture = [](ShareProcessor& side, const char* name, int width = 640, int height = 500)
+        {
+            const auto path = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT_PEOPLE", {});
+            if (path.isEmpty()) return;
+            std::unique_ptr<juce::AudioProcessorEditor> editor(side.createEditor());
+            editor->setSize(width, height);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+            juce::File file(path + "-" + name + ".png"); file.deleteFile();
+            juce::FileOutputStream out(file);
+            CHECK(juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), out));
+        };
+        bool callerOpen = false, friendOpen = false;
+        caller.windowShowing = [&] { return callerOpen; };
+        friendSide.windowShowing = [&] { return friendOpen; };
+        CHECK(until([&] { return caller.snapshot().people.size() == 1 && friendSide.snapshot().people.size() == 1; }, 5));
+        CHECK(caller.snapshot().people[0].name == "Sam Rivers" && friendSide.snapshot().people[0].name == "Maya");
+        caller.endSession();
+        friendSide.endSession();
+        callerOpen = friendOpen = true;
+        CHECK(until([&] { return caller.snapshot().people[0].here && friendSide.snapshot().people[0].here; }, 12));
+        picture(caller, "start");
+        picture(caller, "smallest", 560, 420);
+        caller.showNetwork = true; picture(caller, "smallest-network", 560, 420); caller.showNetwork = false;
+        const auto friendId = caller.snapshot().people[0].id, callerId = friendSide.snapshot().people[0].id;
+
+        caller.askToConnect(friendId); // declined
+        CHECK(until([&] { return friendSide.snapshot().rung && caller.snapshot().askingHere; }, 12));
+        CHECK(friendSide.snapshot().ringFrom == "Maya");
+        picture(caller, "asking");
+        picture(friendSide, "asked");
+        friendSide.answerRing(false);
+        CHECK(until([&] { return caller.snapshot().error == "Sam Rivers cannot right now." && caller.snapshot().phase == ShareProcessor::Phase::idle; }, 12));
+        CHECK(!friendSide.snapshot().rung);
+
+        friendSide.askToConnect(callerId); // withdrawn, from the other side
+        CHECK(until([&] { return caller.snapshot().rung; }, 12));
+        friendSide.endSession();
+        CHECK(until([&] { return !caller.snapshot().rung; }, 12));
+
+        friendOpen = false; // asked with the window closed, then opened and accepted
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(13000);
+        caller.askToConnect(friendId);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(3000);
+        CHECK(!caller.snapshot().askingHere && !friendSide.snapshot().rung && caller.snapshot().asking == "Sam Rivers");
+        friendOpen = true;
+        CHECK(until([&] { return friendSide.snapshot().rung; }, 12));
+        friendSide.answerRing(true);
+        CHECK(until([&] { return caller.snapshot().open && friendSide.snapshot().open; }, 30));
+        CHECK(until([&] { return !friendSide.snapshot().rung && caller.snapshot().people.size() == 1; }, 5));
+
+        late.windowShowing = [] { return false; };
         late.joinRoom("ZZZZZZ");
         CHECK(waitFor([&] { return late.snapshot().error.isNotEmpty(); }, 10));
         caller.hostRoom(); // restarting while waiting must cancel cleanly

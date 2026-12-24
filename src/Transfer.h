@@ -45,6 +45,7 @@ public:
         std::function<void(int liveFormat, const std::string& version)> introduced; // versions before 0.5.3 never do
         std::function<void()> played;                  // they have just played audio of mine
         std::function<void(Pause)> pause;
+        std::function<void(const std::string& id, const std::string& number, const std::string& name)> identified;
     };
 
     Transfer(Events handlers, std::string directory) : Transfer(std::move(handlers), std::move(directory), Identity()) {}
@@ -91,6 +92,8 @@ public:
     void ping();
     // Asks the other person to pause, or answers such a request. Versions before 0.5.5 ignore it.
     void pause(Pause);
+    // What the two need to find each other later without a code; see People.h. Versions before 0.5.6 ignore it.
+    void identify(const std::string& id, const std::string& number, const std::string& name);
     int silentMs() const;
     // Tells the other side that this disconnect is deliberate.
     void leave();

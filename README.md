@@ -33,6 +33,8 @@ Put the plugin last on the master bus and press Go Live. The other person accept
 
 Either person can press Ask to Pause, for example when the other is in a booth with headphones on. The word PAUSE fills the other plugin window until they press OK or the request is cancelled, and the person asking sees whether that window is open. It does not stop their DAW. Both sides need 0.5.5 or later.
 
+Two people who have connected once with 0.5.6 or later no longer need a code. The start screen lists the people you know by the name they entered, and says who has DAW Share open. Press a name to ask for a session; the request appears in their window, and you connect when they accept. It waits up to three minutes. The list is kept on your computer in `pairing-people.json`, next to the saved pairing.
+
 ## Record and send
 
 Put the plugin on the master bus (or on the one track you want heard), press Record, play, and press Stop and Send. The other person accepts once, then hears a lower-quality preview while you record and receives the full recording (32-bit float WAV) when you stop. Your copies stay in `~/Music/DAW Share/My takes`, and a take that cannot be delivered waits there until the connection returns. A take is limited to 30 minutes. The preview is for listening, not for playing together, because of the network and buffering delay. The standalone app can listen but cannot record. Both people need 0.5.0 or later.
@@ -50,6 +52,8 @@ Live audio and recording previews are normally heard through the plugin. When th
 ## Connection
 
 The code server in `server/` only swaps the two connection descriptions, which include both public IP addresses, and keeps them in memory for up to ten minutes; files and audio never pass through it. A public STUN server reports your public address. If the code server cannot be reached, the host window shows a long code instead, which the other side pastes into the same box and answers with a reply code. The connection is encrypted by DTLS, each file is verified with SHA-256, data beyond the announced size is rejected, and file names from the other side are reduced to a plain name. A direct path is required: IPv6 on both machines is the usual way, and some routers allow it over IPv4. If no path exists the window keeps trying and says so.
+
+A request between two people who know each other passes through the same server in a box named by a hash of a secret that only the two computers have, so the server sees no names. While a DAW Share window is open and not connected, it checks for requests every four seconds.
 
 ## Build
 
