@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DawShare VERSION 0.5.6 LANGUAGES C CXX)
+project(DawShare VERSION 0.5.7 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON) # the static dependencies are linked into shared plugin modules
