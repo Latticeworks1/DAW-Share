@@ -3,6 +3,10 @@
 
 #include <openssl/sha.h>
 
+#include <algorithm>
+#include <mutex>
+#include <vector>
+
 // The people this computer has connected with. While connected, both sides exchange a lasting random identifier, a fresh
 // random number and a name; the two numbers make a secret that only they know. A box on the code server is named by a
 // hash of that secret and of whom it is for, so either can later leave a request there with no code and no account, and
