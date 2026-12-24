@@ -617,7 +617,7 @@ void ShareEditor::paintBehind(juce::Graphics& g)
         g.reduceClipRegion(outline);
         g.drawImage(backdrop.frosted(), getLocalBounds().toFloat());
     }
-    glass::shape(g, area, area.getHeight() / 2, control);
+    glass::shape(g, area, area.getHeight() / 2, control, backdrop.frosted(), getLocalBounds().toFloat());
 }
 
 // Along the top is what leaves the screen, along the bottom the bar and above it events and received files, and in the

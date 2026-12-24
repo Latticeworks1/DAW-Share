@@ -1,8 +1,9 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 
-// The material of the controls. At rest a control is a flat shape with a lit rim, drawn as vectors. Only while it is
-// pressed is it a lens over what lies behind it, so nothing here costs anything while nobody touches the window.
+// The material of the controls. At rest its middle is flat and its edge is a bevel that bends what lies behind it,
+// reflects the room and parts the colours a little. That edge is computed once for each shape and kept, so painting again
+// costs an image copy. While a control is pressed the whole of it is a lens.
 namespace glass
 {
 // A component that can draw what lies behind its controls, without the controls.
@@ -16,7 +17,9 @@ public:
 
 constexpr float swell = 2.0f; // how far inside its bounds a control rests, and so how much it can grow
 
-void shape(juce::Graphics&, juce::Rectangle<float> area, float radius, juce::Colour fill);
+void shape(juce::Graphics&, juce::Rectangle<float> area, float radius, juce::Colour fill,
+           const juce::Image& behind = {}, juce::Rectangle<float> window = {});
+// `behind` is what the edge bends, drawn over `window`; without it the edge only reflects.
 // The same, with what lies behind the component showing through it, blurred.
 void pane(juce::Graphics&, const juce::Component&, juce::Rectangle<float> area, float radius, juce::Colour fill);
 void shadow(juce::Graphics&, juce::Rectangle<float> area, float radius);
