@@ -16,8 +16,9 @@
 // buffers; encoding, networking and disk work run elsewhere.
 //
 // While live, the uncompressed input and the preview are sent together and both carry their position in the sender's
-// audio, counted in frames at the sender's rate. The listener keeps one timeline: the preview, which is never resent,
-// fills it first and the uncompressed frames replace it wherever they arrive before they are due.
+// audio, counted in frames at the sender's rate. The listener keeps one timeline: the preview fills it first and the
+// uncompressed frames replace it wherever they arrive before they are due. While the connection has no room for the
+// uncompressed audio, the preview is sent alone at a higher bitrate.
 //
 // A preview packet is a 32-bit sequence number, the 32-bit sender rate, the 64-bit position, and one
 // 10 ms Opus frame at 48 kHz stereo. A live packet is the 32-bit sender rate, the 64-bit position, and interleaved
@@ -27,7 +28,8 @@ namespace live
 constexpr int blockFrames = 240;            // what the recorder thread takes from the capture queue at a time
 constexpr int previewRate = 48000;
 constexpr int previewFrames = 480;          // 10 ms
-constexpr int previewBitrate = 96000;
+constexpr int previewBitrate = 96000;       // while it only covers for uncompressed audio that is late
+constexpr int previewAloneBitrate = 256000; // while it is all that is sent
 constexpr size_t previewHeaderBytes = 16;
 constexpr size_t liveHeaderBytes = 12;
 constexpr double longestTakeSeconds = 30.0 * 60.0;
@@ -101,6 +103,13 @@ public:
         }
     }
 
+    void setBitrate(int bitsPerSecond)
+    {
+        if (codec == nullptr || bitsPerSecond == bitrate) return;
+        bitrate = bitsPerSecond;
+        opus_encoder_ctl(codec, OPUS_SET_BITRATE(bitrate));
+    }
+
     // position is that of the first frame in the sender's audio.
     void push(const float* frames, int count, double rate, uint64_t position,
               const std::function<void(const std::byte*, size_t)>& send)
@@ -151,9 +160,41 @@ private:
     uint64_t next = 0;
     double lastRate = 0.0;
     int lookahead = 312;
+    int bitrate = previewBitrate;
 };
 
-constexpr double liveMostDelaySeconds = 0.5;    // arrivals more uneven than this are heard as gaps
+// Sender thread only. Decides whether uncompressed audio is sent. Once a block does not fit through the connection, the
+// ones after it will not either, and what is already queued delays the preview; so the preview is sent alone for a while
+// and then uncompressed audio is tried again. Each attempt that fails soon doubles the wait before the next.
+class QualityChoice
+{
+public:
+    static constexpr double shortestWait = 1.0, longestWait = 30.0;
+
+    void reset() { wait = shortestWait; until = 0.0; since = -1.0; }
+
+    bool uncompressed(double now)
+    {
+        if (now < until) return false;
+        if (since < 0.0) since = now;
+        return true;
+    }
+
+    // The block offered at this time was refused.
+    void refused(double now)
+    {
+        if (now - since > longestWait) wait = shortestWait;
+        until = now + wait;
+        wait = juce::jmin(wait * 2.0, longestWait);
+        since = -1.0;
+    }
+
+private:
+    double wait = shortestWait, until = 0.0, since = -1.0;
+};
+
+constexpr double liveLeastDelaySeconds = 0.5;   // covers a resent packet, and the queue that empties when quality drops
+constexpr double liveMostDelaySeconds = 1.0;    // arrivals more uneven than this are heard as gaps
 constexpr double liveMostExactDelaySeconds = 0.15; // the delay accepted for uncompressed audio when the preview is on time
 constexpr double liveSlackSeconds = 1.0;        // further beyond the delay than this, playback jumps forward
 constexpr double liveWindowSeconds = 0.2;       // uncompressed audio in flight beyond this and a round trip is skipped
@@ -269,7 +310,7 @@ public:
         if (std::abs(hostRate - lastHostRate) > 0.5) { lastHostRate = hostRate; for (auto& r : resampler) r.reset(); }
         blockFrames_ = (uint64_t) std::ceil(samples * rate / hostRate) + 64;
         // One block is about to be read, and in the next a preview frame can no longer be replaced.
-        const double target = rate * spread.load() + 2.0 * (double) blockFrames_.load();
+        const double target = rate * juce::jmax(liveLeastDelaySeconds, spread.load()) + 2.0 * (double) blockFrames_.load();
         wanted_ = target / rate;
         const double ahead = end > position ? (double) (end - position) : 0.0;
         if (!playing)
@@ -305,7 +346,7 @@ public:
         {
             const int wanted = juce::jmin(samples - done, 512);
             const auto needed = direct ? (uint64_t) wanted : (uint64_t) std::ceil(wanted * ratio) + 2;
-            if (end < position + needed || needed > scratchFrames) { playing = rolling = false; break; } // ran short
+            if (end < position + needed || needed > scratchFrames) { playing = rolling = false; if (!broken) ++gaps_; broken = true; break; } // ran short
             fetch(needed);
             int used = wanted;
             for (int ch = 0; ch < channels; ++ch)
@@ -340,6 +381,15 @@ public:
     uint64_t previewFramesArrived() const { return previewArrived; }
     uint64_t previewFramesPlayed() const { return previewPlayed; }
     uint64_t missingFramesPlayed() const { return missingPlayed; }
+    uint64_t framesPlayed() const { return allPlayed; }
+    uint64_t dropouts() const { return gaps_; } // times the sound broke off, including when the sender stops
+    // How far behind the newest audio received playback is.
+    double delaySeconds() const
+    {
+        const auto end = writeEnd.load(), reading = readFrame.load();
+        const auto rate = sourceRate.load();
+        return rate > 0 && end > reading ? (double) (end - reading) / rate : 0.0;
+    }
 
 private:
     static constexpr uint64_t capacity = 1 << 20, scratchFrames = 1 << 15;
@@ -380,6 +430,9 @@ private:
         }
         previewPlayed += previews;
         missingPlayed += gaps;
+        allPlayed += needed;
+        if (gaps > 0 && !broken) ++gaps_;
+        broken = gaps > 0;
     }
 
     // Shortens (positive) or lengthens the delay by crossfading to the point, near the wanted one, that sounds most alike.
@@ -467,14 +520,14 @@ private:
     ArrivalSpread arrivals; // guarded by writers
     uint64_t streamStart = 0;  // guarded by writers
     double streamBegan = 0.0;  // guarded by writers
-    std::atomic<uint64_t> writeEnd {0}, readFrame {0}, restartAt {0}, blockFrames_ {4096}, previewPlayed {0}, missingPlayed {0}, previewArrived {0}, moves {0};
+    std::atomic<uint64_t> writeEnd {0}, readFrame {0}, restartAt {0}, blockFrames_ {4096}, previewPlayed {0}, missingPlayed {0}, previewArrived {0}, moves {0}, allPlayed {0}, gaps_ {0};
     std::atomic<uint32_t> sourceRate {0}, generation {0};
     std::atomic<double> spread {0.0};
     std::atomic<bool> rolling {false}, measured {false};
     // audio thread only
     uint64_t position = 0, fadeFrom = 0, fadeLeft = 0, fadeLength = 0;
     uint32_t seen = 0;
-    bool playing = false;
+    bool playing = false, broken = false;
     double lastHostRate = 0.0, level = 0.0, levelSeconds = 0.0, wanted_ = 0.0;
 };
 

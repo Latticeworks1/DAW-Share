@@ -15,6 +15,32 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
     void filesDropped(const juce::StringArray&, int, int) override;
 private:
+    // Buttons, fields and the progress bar drawn like macOS controls in the dark appearance.
+    class Look final : public juce::LookAndFeel_V4
+    {
+    public:
+        Look();
+        juce::Font getTextButtonFont(juce::TextButton&, int) override;
+        void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
+        void drawButtonText(juce::Graphics&, juce::TextButton&, bool over, bool down) override;
+        void drawProgressBar(juce::Graphics&, juce::ProgressBar&, int width, int height, double progress, const juce::String&) override;
+        void fillTextEditorBackground(juce::Graphics&, int width, int height, juce::TextEditor&) override;
+        void drawTextEditorOutline(juce::Graphics&, int width, int height, juce::TextEditor&) override;
+    };
+    // What the connection is doing, from the change of the processor's totals over the last second.
+    class NetworkPanel final : public juce::Component
+    {
+    public:
+        NetworkPanel() { setTitle("Network"); setInterceptsMouseClicks(false, false); }
+        void update(const ShareProcessor::SessionState&);
+        void paint(juce::Graphics&) override;
+        static constexpr int height = 96;
+    private:
+        struct Cell { juce::String label, value; };
+        std::array<Cell, 8> cells;
+        ShareProcessor::SessionState::Network before;
+        juce::uint32 measuredAt = 0;
+    };
     class DragHandle final : public juce::TextButton
     {
     public:
@@ -48,20 +74,24 @@ private:
     };
     void timerCallback() override;
     void refresh();
+    Look look; // before the controls that use it
     ShareProcessor& share;
     bool joining = false; // Join was pressed and no code has been entered yet
-    juce::Label headline, detail, roomCode, transferText, receivedHeading, notice;
-    juce::TextButton startButton {"Start a session"}, joinButton {"Join with a code"}, reconnectButton {"Reconnect"};
+    juce::Label headline, detail, roomCode, transferText, receivedHeading, notice, version;
+    juce::TextButton startButton {"Start a Session"}, joinButton {"Join with a Code"}, reconnectButton {"Reconnect"};
     juce::TextButton endButton; // Back, Cancel, Stop or Disconnect, according to what there is to leave
     juce::TextEditor roomEntry, ownCode;
-    juce::TextButton connectButton {"Connect"}, copyButton {"Copy code"}, pasteButton;
-    juce::TextButton sendButton {"Send file..."}, liveButton {"Go live"}, recordButton {"Record"}, listenButton {"Stop listening"};
+    juce::TextButton connectButton {"Connect"}, copyButton {"Copy Code"}, pasteButton;
+    juce::TextButton sendButton {juce::String::fromUTF8("Send File\xe2\x80\xa6")}, liveButton {"Go Live"}, recordButton {"Record"}, listenButton {"Stop Listening"};
     const bool shortCodes = Rendezvous::server().isNotEmpty();
     juce::SharedResourcePointer<Updates> updates;
     juce::TextButton updateButton;
     juce::String updateLink;
     bool updateOpened = false;
     juce::String extraCopy;          // where a second installed copy is, if there is one
+    NetworkPanel network;
+    juce::TextButton networkButton;
+    int footerLine = 0;              // where the line above the footer is drawn
     double progress = 0.0;
     juce::ProgressBar bar {progress};
     std::array<DragHandle, 6> drags; // newest received files first

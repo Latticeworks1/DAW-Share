@@ -49,6 +49,18 @@ int main()
     host.hostAway = guest.hostAway = [] { return true; };
     host.pairingFile = folder.getChildFile("host.json"); // never the user's saved pairing
     guest.pairingFile = folder.getChildFile("guest.json");
+    // Pictures of the smallest window: DAW_SHARE_SNAPSHOT_NETWORK=/path/to/name
+    const auto smallest = [](ShareProcessor& side, const juce::String& path)
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> editor(side.createEditor());
+        editor->setSize(560, 420);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(1300);
+        juce::File file(path); file.deleteFile();
+        juce::FileOutputStream out(file);
+        CHECK(juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), out));
+    };
+    const auto networkPath = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT_NETWORK", {});
+    if (networkPath.isNotEmpty()) smallest(guest, networkPath + "-start.png");
     host.startHost();
     CHECK(waitFor([&] { return host.snapshot().code.isNotEmpty(); }, 20));
     guest.startJoin(host.snapshot().code);
@@ -199,7 +211,28 @@ int main()
         CHECK(guest.incoming.stream.previewFramesArrived() - arrivedBefore > 48000);
         CHECK(guest.incoming.stream.previewFramesPlayed() - previewsBefore < 4800);
         CHECK(!host.snapshot().liveDropping);
+        {
+            const auto a = host.snapshot().network, b = guest.snapshot().network;
+            CHECK(a.blocks > 0 && a.uncompressed == a.blocks);
+            CHECK(a.sent > 2 * 48000 * 8 && b.received > 2 * 48000 * 8); // two and a half seconds uncompressed
+            CHECK(b.heard > 48000 && b.dropouts == 0 && b.roundTripMs >= 0.0);
+            CHECK(b.delayMs > 400.0 && b.delayMs < 700.0);
+        }
+        if (const auto path = networkPath; path.isNotEmpty())
+        {
+            for (auto* side : {&host, &guest})
+            {
+                side->showNetwork = true;
+                std::unique_ptr<juce::AudioProcessorEditor> editor(side->createEditor());
+                for (int i = 0; i < 26; ++i) { stream(10, true); juce::MessageManager::getInstance()->runDispatchLoopUntil(2); }
+                juce::File file(path + (side == &host ? "-sender.png" : "-listener.png")); file.deleteFile();
+                juce::FileOutputStream out(file);
+                CHECK(juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), out));
+            }
+        }
         CHECK(host.snapshot().peerVersion == DAW_SHARE_VERSION && !host.snapshot().peerOlder && !host.snapshot().liveMismatch);
+
+        if (networkPath.isNotEmpty()) smallest(guest, networkPath + "-smallest.png");
 
         // While the listener exports, their audio stays out of the file. The same call outside an export has it.
         const auto listenerPeak = [&](bool exporting)

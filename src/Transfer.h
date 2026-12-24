@@ -60,12 +60,12 @@ public:
     // Streams the file in chunks; returns immediately, progress and errors arrive through Events.
     void sendFile(const std::string& path);
 
-    // The preview of a take travels on a second, unordered channel without retransmission. Accepting it also accepts the
+    // The preview travels on a second channel that resends a lost packet for 0.3 s at most. Accepting it also accepts the
     // full WAV takes that follow, without a prompt for each.
     void startLive();
     void respondLive(bool accept);
     void sendAudio(const std::byte* data, size_t size);
-    // Live audio travels uncompressed on a third channel that is reliable and ordered. The receiver reports how much
+    // Live audio travels uncompressed on a third channel that is reliable and unordered. The receiver reports how much
     // has arrived. False means the block was not sent: the channel is missing, or what is in flight already exceeds
     // window seconds plus one round trip at bytesPerSecond. This keeps the queue short, so the preview that shares the
     // connection is not held up behind it.
@@ -79,6 +79,10 @@ public:
     void reportPlayed();
     // Uncompressed audio of mine has reached a plugin that understands it.
     bool liveArrived() const { return liveAcked > 0; }
+
+    // Totals of the open connection. The round trip is negative until it has been measured.
+    struct Traffic { uint64_t sent = 0, received = 0; double roundTripMs = -1.0; };
+    Traffic traffic() const;
 
     // Keeps the other side informed that this one is alive. silentMs is the time since anything arrived from them;
     // it stays zero for a peer that never pings.
@@ -113,6 +117,7 @@ private:
     Identity identity;
     std::shared_ptr<rtc::DataChannel> dc, audioChannel, liveChannel;
     std::mutex audioLock;
+    double leastTrip = 1.0e9; // seconds, guarded by audioLock
     mutable std::mutex channelLock; // guards dc
     std::atomic<int64_t> lastHeard {0};
     std::atomic<bool> peerPings {false}, wasOpen {false}, reportedClosed {false};

@@ -539,6 +539,7 @@ void ShareProcessor::recordLoop()
 {
     live::TakeRecorder take(receiveFolder().getChildFile("My takes"));
     live::PreviewEncoder encoder;
+    live::QualityChoice quality;
     // Frames captured so far, at the sender's rate. It only advances, so a later stream never reuses a position.
     uint64_t position = 1u << 20;
     std::vector<float> frames((size_t) live::blockFrames * 2);
@@ -570,7 +571,9 @@ void ShareProcessor::recordLoop()
             const double before = rate;
             const int count = capture.pop(frames.data(), live::blockFrames, rate);
             // The gap tells the listener that this is another stream, whose timing has to be measured afresh.
-            if (newCapture.exchange(false) || std::abs(rate - before) > 0.5) position += (uint64_t) (rate * 6.0);
+            const bool another = newCapture.exchange(false);
+            if (another) quality.reset();
+            if (another || std::abs(rate - before) > 0.5) position += (uint64_t) (rate * 6.0);
             const auto at = position;
             position += (uint64_t) count;
             if (listening && current)
@@ -582,14 +585,24 @@ void ShareProcessor::recordLoop()
             {
                 if (!listening || !current) continue;
                 const auto wireRate = (uint32_t) std::llround(rate);
+                ++blocksOffered;
+                const double seconds = live::Timeline::clock();
+                const bool uncompressed = quality.uncompressed(seconds);
+                encoder.setBitrate(uncompressed ? live::previewBitrate : live::previewAloneBitrate);
                 encoder.push(frames.data(), count, rate, at,
                              [&](const std::byte* data, size_t size) { current->sendAudio(data, size); });
+                if (!uncompressed) { droppedAt = now(); continue; }
                 packet.resize(live::liveHeaderBytes + (size_t) count * 2 * sizeof(float));
                 std::memcpy(packet.data(), &wireRate, 4);
                 std::memcpy(packet.data() + 4, &at, 8);
                 std::memcpy(packet.data() + live::liveHeaderBytes, frames.data(), packet.size() - live::liveHeaderBytes);
-                if (!current->sendLive(packet.data(), packet.size(), rate * 2 * sizeof(float), live::liveWindowSeconds))
+                if (current->sendLive(packet.data(), packet.size(), rate * 2 * sizeof(float), live::liveWindowSeconds))
+                    ++blocksUncompressed;
+                else
+                {
+                    quality.refused(seconds);
                     droppedAt = now();
+                }
                 continue;
             }
             if (take.isOpen() && std::abs(take.sampleRate() - rate) > 0.5) finish(); // the project rate changed
@@ -601,8 +614,11 @@ void ShareProcessor::recordLoop()
                 break;
             }
             if (on && listening && current)
+            {
+                encoder.setBitrate(live::previewBitrate);
                 encoder.push(frames.data(), count, rate, at,
                              [&](const std::byte* data, size_t size) { current->sendAudio(data, size); });
+            }
         }
         if (streaming)
         {
@@ -766,6 +782,15 @@ ShareProcessor::SessionState ShareProcessor::snapshot() const
         const auto time = now();
         const bool silentAboutVersion = peerFormat == 0 && openedAt != 0 && time - openedAt > introductionMs;
         const bool nothingArrives = state.live && streamingSince != 0 && time - streamingSince > noArrivalMs && !transfer->liveArrived();
+        const auto traffic = transfer->traffic();
+        auto& n = copy.network;
+        n.sent = traffic.sent; n.received = traffic.received; n.roundTripMs = traffic.roundTripMs;
+        n.blocks = blocksOffered; n.uncompressed = blocksUncompressed;
+        n.heard = incoming.stream.framesPlayed();
+        n.heardPreview = incoming.stream.previewFramesPlayed();
+        n.heardMissing = incoming.stream.missingFramesPlayed();
+        n.dropouts = incoming.stream.dropouts();
+        n.delayMs = incoming.stream.delaySeconds() * 1000.0;
         copy.theyHear = heardAt != 0 && time - heardAt < heardLastsMs;
         copy.hearing = state.listening && incoming.playing();
         copy.liveMismatch = peerFormat != 0 ? peerFormat != Transfer::liveFormat : silentAboutVersion && nothingArrives;

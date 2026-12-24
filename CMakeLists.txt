@@ -73,7 +73,10 @@ unset(BUILD_TESTING)
 
 set(DAW_SHARE_SERVER "https://daw-share-codes-92848558.us-central1.run.app" CACHE STRING
     "URL of the short-code server (server/); empty keeps the long pasted codes")
-add_compile_definitions(DAW_SHARE_SERVER="${DAW_SHARE_SERVER}" DAW_SHARE_VERSION="${PROJECT_VERSION}")
+# Shown in the window beside the version, so that two builds of the same version can be told apart.
+execute_process(COMMAND git describe --always --dirty=-modified --exclude=* WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE DAW_SHARE_BUILD OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+add_compile_definitions(DAW_SHARE_SERVER="${DAW_SHARE_SERVER}" DAW_SHARE_VERSION="${PROJECT_VERSION}" DAW_SHARE_BUILD="${DAW_SHARE_BUILD}")
 
 set(FORMATS VST3 Standalone)
 if(APPLE)

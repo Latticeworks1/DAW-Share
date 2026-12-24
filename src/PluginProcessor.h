@@ -52,6 +52,15 @@ public:
         juce::StringArray clips;                  // received files, newest first
         juce::String offerName; // non-empty while a file is waiting to be accepted
         uint64_t offerSize = 0;
+        // Running totals for the network readout, which shows how they change over a second.
+        struct Network
+        {
+            uint64_t sent = 0, received = 0;                     // bytes, everything on the connection
+            uint64_t blocks = 0, uncompressed = 0;               // of my audio: offered, and sent uncompressed
+            uint64_t heard = 0, heardPreview = 0, heardMissing = 0; // frames of their audio
+            uint64_t dropouts = 0;
+            double roundTripMs = -1.0, delayMs = 0.0;
+        } network;
     };
 
     ShareProcessor();
@@ -91,6 +100,7 @@ public:
     void startLive();
     void stopLive();
     void respondToLive(bool accept); // also used to stop listening
+    bool showNetwork = false;        // the readout is open; kept here because the host may recreate the editor
     bool canStream = true;           // false in the standalone app, which has no input
     void endSession();               // disconnect; the pairing and the list of received files stay
     void dismissMessage();           // the user has moved on from the last event or problem
@@ -151,6 +161,7 @@ private:
     juce::uint32 retryOutputAt = 0;             // message thread
     std::atomic<bool> streaming {false}; // what is captured goes out live and is not written to a take
     std::atomic<bool> newCapture {false};
+    std::atomic<uint64_t> blocksOffered {0}, blocksUncompressed {0};
     std::atomic<double> hostRate {0.0};
     std::thread supervisor, recorder;
     std::atomic<bool> quit {false};

@@ -198,7 +198,7 @@ static void testRates()
     {
         const auto sender = across(change(before, after), at(48000.0));
         show("sender changes " + std::to_string((int) before) + " to " + std::to_string((int) after), sender);
-        CHECK(std::abs(sender.pitch - 440.0) < 1.0 && sender.noise < -60.0 && sender.longestGap < 0.35);
+        CHECK(std::abs(sender.pitch - 440.0) < 1.0 && sender.noise < -60.0 && sender.longestGap < live::liveLeastDelaySeconds + 0.15);
         const auto listener = across(at(48000.0), change(before, after));
         show("listener changes " + std::to_string((int) before) + " to " + std::to_string((int) after), listener);
         CHECK(std::abs(listener.pitch - 440.0) < 1.0 && listener.noise < -60.0 && listener.longestGap < 0.05);
@@ -208,8 +208,31 @@ static void testRates()
     CHECK(damaged.finite && std::abs(damaged.pitch - 440.0) < 1.0);
 }
 
+// Uncompressed audio stops at the first refusal, is tried again at doubling intervals, and starts over after it held.
+static void testQualityChoice()
+{
+    live::QualityChoice choice;
+    // capacity says whether the connection has room at that time; returns when uncompressed audio was refused.
+    const auto refusals = [&](double from, double to, const std::function<bool(double)>& capacity)
+    {
+        std::vector<double> times;
+        for (double t = from; t < to; t += 0.005)
+            if (choice.uncompressed(t) && !capacity(t)) { choice.refused(t); times.push_back(t); }
+        return times;
+    };
+    const auto never = refusals(0.0, 100.0, [](double) { return false; });
+    CHECK(never.size() == 8); // at 0, 1, 3, 7, 15, 31, 61 and 91 s
+    for (size_t i = 1; i < never.size(); ++i)
+        CHECK(std::abs(never[i] - never[i - 1] - std::min(30.0, std::pow(2.0, (double) i - 1.0))) < 0.02);
+    CHECK(refusals(100.0, 200.0, [](double) { return true; }).empty());
+    CHECK(choice.uncompressed(200.0));
+    const auto again = refusals(200.0, 201.5, [](double) { return false; });
+    CHECK(again.size() == 2); // the wait is short again
+}
+
 int main()
 {
+    testQualityChoice();
     testRates();
     const auto report = [](const char* name, const Result& r)
     {
@@ -225,7 +248,7 @@ int main()
         const auto good = run(rate, {steady, steady});
         report("  steady", good);
         CHECK(good.exact == 100.0 && good.moves == 0);
-        CHECK(good.delay < 0.08);
+        CHECK(good.delay > live::liveLeastDelaySeconds && good.delay < live::liveLeastDelaySeconds + 0.06);
 
         const auto large = run(rate, {steady, steady, 0.0, 20.0, 2048});
         report("  steady, 2048-frame blocks", large);
@@ -235,8 +258,7 @@ int main()
         const auto uneven = [&](double) { return 0.03 + 0.04 * random.nextDouble(); };
         const auto rough = run(rate, {uneven, uneven});
         report("  0 to 40 ms uneven", rough);
-        CHECK(rough.audible == 100.0 && rough.exact > 97.0);
-        CHECK(rough.delay < 0.13 && rough.delay > good.delay);
+        CHECK(rough.exact == 100.0 && std::abs(rough.delay - good.delay) < 0.05); // the usual delay covers it
 
         const auto cut = run(rate, {during(5.0, 7.0, -1.0), steady});
         report("  uncompressed cut for 2 s", cut);
@@ -249,9 +271,9 @@ int main()
         CHECK(slow.audible == 100.0);
 
         // Both paths become uneven and recover: the delay grows and comes back down while a tone is sounding.
-        const auto burst = [&](double t) { return t >= 5.0 && t < 9.0 ? 0.03 + 0.2 * random.nextDouble() : 0.03; };
+        const auto burst = [&](double t) { return t >= 5.0 && t < 9.0 ? 0.03 + 0.8 * random.nextDouble() : 0.03; };
         const auto recovers = run(rate, {burst, burst, 0.0, 35.0});
-        report("  200 ms uneven for 4 s", recovers);
+        report("  800 ms uneven for 4 s", recovers);
         CHECK(recovers.moves > 0 && recovers.delay < good.delay + 0.045);
 
         for (const double drift : {0.0003, -0.0003})

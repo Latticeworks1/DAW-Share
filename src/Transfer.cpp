@@ -233,11 +233,13 @@ void Transfer::createOffer(std::function<void(std::string)> codeReady)
     {
         setup(std::move(codeReady));
         attach(pc->createDataChannel("files"));
-        rtc::DataChannelInit unreliable;
-        unreliable.reliability.unordered = true;
-        unreliable.reliability.maxRetransmits = 0;
-        attachAudio(pc->createDataChannel("preview-timed", unreliable));
-        attachLive(pc->createDataChannel("live-timed"));
+        // Both kinds of audio carry their position, so a lost packet need not hold back the ones after it. A preview
+        // packet is resent only while it can still arrive before the listener needs it.
+        rtc::DataChannelInit timed, unordered;
+        timed.reliability.maxPacketLifeTime = std::chrono::milliseconds(300);
+        unordered.reliability.unordered = true;
+        attachAudio(pc->createDataChannel("preview-timed", timed));
+        attachLive(pc->createDataChannel("live-timed", unordered));
         pc->setLocalDescription(rtc::Description::Type::Offer, credentials(identity));
     }
     catch (const std::exception& e) { fail(std::string("Could not open a connection: ") + e.what()); closed(); }
@@ -337,7 +339,7 @@ void Transfer::attachLive(std::shared_ptr<rtc::DataChannel> channel)
         {
             uint64_t total = 0;
             std::memcpy(&total, bytes.data(), sizeof(total));
-            liveAcked = total;
+            if (total > liveAcked) liveAcked = total; // reports may overtake each other; only this thread writes
             return;
         }
         const uint64_t total = liveReceived += bytes.size();
@@ -354,11 +356,23 @@ void Transfer::attachLive(std::shared_ptr<rtc::DataChannel> channel)
 bool Transfer::sendLive(const std::byte* data, size_t size, double bytesPerSecond, double window)
 {
     const auto trip = pc ? pc->rtt() : std::nullopt;
-    const double seconds = window + (trip ? std::chrono::duration<double>(*trip).count() : 0.0);
     std::lock_guard<std::mutex> guard(audioLock);
+    // The shortest round trip: a longer one is a queue on the way, which must not make room for more.
+    if (trip && trip->count() > 0) leastTrip = std::min(leastTrip, std::chrono::duration<double>(*trip).count());
+    const double seconds = window + (leastTrip < 1.0e9 ? leastTrip : 0.0);
     if (!liveChannel || !liveChannel->isOpen() || (double) (liveSent - liveAcked) > bytesPerSecond * seconds) return false;
     try { liveChannel->send(data, size); liveSent += size; return true; }
     catch (const std::exception&) { return false; } // closing while streaming
+}
+
+Transfer::Traffic Transfer::traffic() const
+{
+    Traffic t;
+    if (!pc) return t;
+    t.sent = pc->bytesSent();
+    t.received = pc->bytesReceived();
+    if (const auto trip = pc->rtt()) t.roundTripMs = (double) trip->count();
+    return t;
 }
 
 bool Transfer::send(const std::string& control)
