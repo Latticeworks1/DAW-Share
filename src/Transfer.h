@@ -92,7 +92,7 @@ public:
     void ping();
     // Asks the other person to pause, or answers such a request. Versions before 0.5.5 ignore it.
     void pause(Pause);
-    // What the two need to find each other later without a code; see People.h. Versions before 0.5.6 ignore it.
+    // What the two need to find each other later without a code; see People.h. Versions before 0.5.7 ignore it.
     void identify(const std::string& id, const std::string& number, const std::string& name);
     int silentMs() const;
     // Tells the other side that this disconnect is deliberate.

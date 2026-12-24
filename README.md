@@ -33,7 +33,7 @@ Put the plugin last on the master bus and press Go Live. The other person accept
 
 Either person can press Ask to Pause, for example when the other is in a booth with headphones on. The word PAUSE fills the other plugin window until they press OK or the request is cancelled, and the person asking sees whether that window is open. It does not stop their DAW. Both sides need 0.5.5 or later.
 
-Two people who have connected once with 0.5.6 or later no longer need a code. The start screen lists the people you know by the name they entered, and says who has DAW Share open. Press a name to ask for a session; the request appears in their window, and you connect when they accept. It waits up to three minutes. The list is kept on your computer in `pairing-people.json`, next to the saved pairing.
+Two people who have connected once with 0.5.7 or later no longer need a code. The start screen lists the people you know by the name they entered, and says who has DAW Share open. Press a name to ask for a session; the request appears in their window, and you connect when they accept. It waits up to three minutes. The list is kept on your computer in `pairing-people.json`, next to the saved pairing.
 
 ## Record and send
 

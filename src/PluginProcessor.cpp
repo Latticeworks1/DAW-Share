@@ -687,20 +687,26 @@ void ShareProcessor::recordLoop()
             {
                 if (!listening || !current) continue;
                 const auto wireRate = (uint32_t) std::llround(rate);
-                ++blocksOffered;
                 const double seconds = live::Timeline::clock();
                 const bool uncompressed = quality.uncompressed(seconds);
                 encoder.setBitrate(uncompressed ? live::previewBitrate : live::previewAloneBitrate);
                 encoder.push(frames.data(), count, rate, at,
                              [&](const std::byte* data, size_t size) { current->sendAudio(data, size); });
-                if (!uncompressed) { droppedAt = now(); continue; }
+                // Counted once the outcome is known, both together, so that the readout never sees one without the other.
+                const auto counted = [this](bool exact)
+                {
+                    std::lock_guard<std::mutex> guard(lock);
+                    ++blocksOffered;
+                    if (exact) ++blocksUncompressed;
+                };
+                if (!uncompressed) { counted(false); droppedAt = now(); continue; }
                 packet.resize(live::liveHeaderBytes + (size_t) count * 2 * sizeof(float));
                 std::memcpy(packet.data(), &wireRate, 4);
                 std::memcpy(packet.data() + 4, &at, 8);
                 std::memcpy(packet.data() + live::liveHeaderBytes, frames.data(), packet.size() - live::liveHeaderBytes);
-                if (current->sendLive(packet.data(), packet.size(), rate * 2 * sizeof(float), live::liveWindowSeconds))
-                    ++blocksUncompressed;
-                else
+                const bool sent = current->sendLive(packet.data(), packet.size(), rate * 2 * sizeof(float), live::liveWindowSeconds);
+                counted(sent);
+                if (!sent)
                 {
                     quality.refused(seconds);
                     droppedAt = now();

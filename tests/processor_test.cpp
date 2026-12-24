@@ -240,7 +240,22 @@ int main()
         CHECK(host.snapshot().live);
         CHECK(waitFor([&] { return host.snapshot().theyAccept; }, 10));
         CHECK(!host.snapshot().theyHear); // accepted, but nothing has played yet
+        // The readout is never caught between counting a block and counting that it went out uncompressed.
+        std::atomic<bool> reading {true};
+        int uneven = 0, readings = 0;
+        std::thread reader([&]
+        {
+            for (; reading; ++readings, std::this_thread::sleep_for(std::chrono::microseconds(50)))
+            {
+                const auto n = host.snapshot().network;
+                uneven += n.blocks != n.uncompressed;
+            }
+        });
         stream(150, true);
+        reading = false;
+        reader.join();
+        std::cout << "readout uneven in " << uneven << " of " << readings << " readings\n";
+        CHECK(readings > 100 && uneven == 0);
         CHECK(host.snapshot().theyHear && guest.snapshot().hearing);
         stream(100, false);
         CHECK(lossless()); // including peaks above full scale
