@@ -5,7 +5,7 @@ using namespace style;
 
 namespace
 {
-constexpr int inset = 12, playerSmallest = 200; // YouTube asks for at least 200 by 200
+constexpr int inset = 14, outside = 10, playerSmallest = 200; // YouTube asks for at least 200 by 200
 
 juce::WebBrowserComponent::Options webOptions()
 {
@@ -69,7 +69,7 @@ public:
             const bool plays = video && ChatPanel::canPlay();
             openButton.setButtonText(plays ? "Play" : "Open");
             openButton.setTitle((plays ? "Play " : "Open ") + title);
-            style::colour(openButton, style::panel);
+            style::colour(openButton, style::control);
             openButton.onClick = [this, plays] { if (plays) panel.play(url, title); else panel.open(url); };
             addAndMakeVisible(openButton);
         }
@@ -128,7 +128,7 @@ public:
             const int shift = width - cardArea.getWidth();
             for (auto* area : {&cardArea, &pictureArea, &titleArea, &hostArea}) area->translate(shift, 0);
         }
-        if (url.isNotEmpty()) openButton.setBounds(hostArea.removeFromRight(64));
+        if (url.isNotEmpty()) openButton.setBounds(hostArea.removeFromRight(68).expanded(0, 2));
         if (state.isNotEmpty())
         {
             stateArea = {0, y + 2, width, 20};
@@ -144,14 +144,14 @@ public:
         if (! textArea.isEmpty())
         {
             g.setColour(message.mine ? accent : style::panel);
-            g.fillRoundedRectangle(textArea.toFloat(), 12.0f);
+            g.fillRoundedRectangle(textArea.toFloat(), juce::jmin(card, (float) textArea.getHeight() / 2));
             layout.draw(g, textArea.toFloat().reduced(10.0f, 6.0f).withWidth((float) textArea.getWidth()));
         }
         if (! cardArea.isEmpty())
         {
             juce::Path shape;
-            shape.addRoundedRectangle(cardArea.toFloat(), 12.0f);
-            g.setColour(raised);
+            shape.addRoundedRectangle(cardArea.toFloat().reduced(0.5f), card);
+            g.setColour(control);
             g.fillPath(shape);
             if (! pictureArea.isEmpty())
             {
@@ -254,7 +254,7 @@ private:
     juce::String url, title, state;
     bool video = false;
     juce::Rectangle<int> textArea, cardArea, pictureArea, titleArea, hostArea, stateArea;
-    juce::TextButton openButton, again;
+    glass::Button openButton, again;
 };
 
 bool ChatPanel::canPlay()
@@ -292,17 +292,20 @@ ChatPanel::ChatPanel(ShareProcessor& owner) : share(owner)
     entry.setMultiLine(true, true);
     entry.setReturnKeyStartsNewLine(false);
     entry.setFont(face(13.0f));
-    entry.setIndents(8, 7);
+    entry.setIndents(12, 8);
+    entry.setBorder({1, 1, 1, controlHeight}); // the send button sits inside the field
     entry.setScrollBarThickness(8);
     entry.setInputRestrictions(chat::longest);
     entry.setColour(juce::TextEditor::textColourId, text);
     entry.onReturnKey = [this] { send(); };
     entry.onTextChange = [this] { sendButton.setEnabled(entry.isEnabled() && entry.getText().trim().isNotEmpty()); resized(); };
     addAndMakeVisible(sendButton);
-    style::colour(sendButton, style::panel);
+    prominent(sendButton, true);
+    sendButton.getProperties().set("arrow", true);
+    sendButton.setTitle("Send");
     sendButton.setEnabled(false);
     sendButton.onClick = [this] { send(); write(); };
-    for (auto* button : {&closeButton, &browserButton}) { addChildComponent(*button); style::colour(*button, style::panel); }
+    for (auto* button : {&closeButton, &browserButton}) { addChildComponent(*button); style::colour(*button, style::control); }
     closeButton.onClick = [this] { closeVideo(); };
     browserButton.onClick = [this] { if (player) player->pause(); juce::URL::createWithoutParsing(videoLink).launchInDefaultBrowser(); };
 }
@@ -313,15 +316,21 @@ juce::WebBrowserComponent* ChatPanel::playing() const { return player.get(); }
 
 void ChatPanel::paint(juce::Graphics& g)
 {
-    g.setColour(hairline);
-    g.fillRect(0, 0, 1, getHeight());
+    paintBehind(g);
     if (player) { g.setColour(juce::Colours::black); g.fillRect(player->getBounds()); }
+}
+
+// A card of its own, the same distance from the window's edges all round.
+void ChatPanel::paintBehind(juce::Graphics& g)
+{
+    g.setColour(raised);
+    g.fillRoundedRectangle(getLocalBounds().withTrimmedLeft(outside / 2).reduced(outside / 2, outside).withTrimmedRight(outside / 2).toFloat(), card);
 }
 
 void ChatPanel::resized()
 {
     const bool toEnd = atEnd();
-    auto area = getLocalBounds().withTrimmedLeft(1).reduced(inset).withTrimmedBottom(6); // clear of the resize corner
+    auto area = getLocalBounds().withTrimmedLeft(outside / 2).reduced(outside / 2, outside).withTrimmedRight(outside / 2).reduced(inset);
     heading.setBounds(area.removeFromTop(24));
     area.removeFromTop(8);
     // As tall as what is written, up to four lines. The text editor's own height includes its empty space.
@@ -329,10 +338,10 @@ void ChatPanel::resized()
     juce::AttributedString words(written + (written.endsWithChar('\n') || written.isEmpty() ? " " : ""));
     words.setFont(entry.getFont());
     juce::TextLayout wrapped;
-    wrapped.createLayout(words, (float) (area.getWidth() - 68 - 28));
+    wrapped.createLayout(words, (float) (area.getWidth() - controlHeight - 32));
     auto bottom = area.removeFromBottom(controlHeight + 17 * (juce::jlimit(1, 4, wrapped.getNumLines()) - 1));
-    sendButton.setBounds(bottom.removeFromRight(68).removeFromBottom(controlHeight).withTrimmedLeft(8));
     entry.setBounds(bottom);
+    sendButton.setBounds(bottom.removeFromRight(controlHeight).removeFromBottom(controlHeight).reduced(1));
     area.removeFromBottom(8);
     if (player)
     {

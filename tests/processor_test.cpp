@@ -190,6 +190,32 @@ int main()
         juce::FileOutputStream out(file);
         CHECK(juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), out));
     };
+    // Pictures of every screen, and nothing else: DAW_SHARE_SNAPSHOT_ALL=/path/to/name
+    const auto screens = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT_ALL", {});
+    const auto screen = [&](ShareProcessor& side, const char* name, int width = 0, int height = 0, const char* press = nullptr)
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> editor(side.createEditor());
+        if (width > 0) editor->setSize(width, height);
+        juce::AudioBuffer<float> block(2, 480);
+        juce::MidiBuffer midi;
+        for (int i = 0; i < 60; ++i)
+        {
+            if (i == 20 && press != nullptr)
+                for (auto* child : editor->getChildren())
+                    if (auto* button = dynamic_cast<juce::TextButton*>(child); button != nullptr && button->isVisible() && button->getButtonText() == press)
+                        button->setState(juce::Button::buttonDown);
+            for (auto* each : {&host, &guest}) { block.clear(); each->processBlock(block, midi); }
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+        }
+        juce::File file(screens + "-" + name + ".png"); file.deleteFile();
+        juce::FileOutputStream out(file);
+        CHECK(juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), out));
+    };
+    if (screens.isNotEmpty())
+    {
+        for (auto* side : {&host, &guest}) { side->prepareToPlay(48000.0, 480); side->lookUpLink = [](const juce::String&) { return chat::Card(); }; }
+        screen(guest, "start");
+    }
     const auto networkPath = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT_NETWORK", {});
     if (networkPath.isNotEmpty()) smallest(guest, networkPath + "-start.png");
     host.startHost();
@@ -198,6 +224,35 @@ int main()
     CHECK(waitFor([&] { return guest.snapshot().code.isNotEmpty(); }, 20));
     host.applyReply(guest.snapshot().code);
     CHECK(waitFor([&] { return host.snapshot().open && guest.snapshot().open; }, 30));
+
+    if (screens.isNotEmpty())
+    {
+        screen(host, "connected");
+        screen(host, "smallest", 560, 420);
+        screen(host, "pressed", 0, 0, "Go Live");
+        screen(host, "pressed-group", 0, 0, "Send File\xe2\x80\xa6");
+        CHECK(waitFor([&] { return host.snapshot().theyChat && guest.snapshot().theyChat; }, 5));
+        guest.say("yo you there"); host.say("ok bet"); host.say("sending the stems now");
+        CHECK(waitFor([&] { return host.messages().size() == 3 && guest.messages().size() == 3; }, 5));
+        guest.say("say less, this one https://example.com/beat");
+        host.startLive();
+        CHECK(waitFor([&] { return guest.snapshot().liveOffered; }, 10));
+        screen(guest, "offer");
+        guest.respondToLive(true);
+        host.showChat = true;
+        screen(host, "live");
+        host.askToPause();
+        CHECK(waitFor([&] { return guest.snapshot().pauseAsked; }, 5));
+        screen(guest, "pause");
+        guest.agreeToPause();
+        screen(guest, "listening", 560, 420);
+        host.stopLive();
+        CHECK(waitFor([&] { return ! host.snapshot().live; }, 5));
+        host.startRecording();
+        screen(host, "recording", 880, 420);
+        host.stopRecording();
+        return failures == 0 ? 0 : 1;
+    }
 
     // The conversation: text both ways, and a preview that only the sender looks up.
     {

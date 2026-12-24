@@ -1,10 +1,11 @@
 #pragma once
+#include "Glass.h"
 #include "PluginProcessor.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 
 // The conversation at the trailing edge of the window: messages, previews of links, a field to write in, and the YouTube
 // player above them while a video is open.
-class ChatPanel final : public juce::Component
+class ChatPanel final : public juce::Component, public glass::Surface
 {
 public:
     explicit ChatPanel(ShareProcessor&);
@@ -12,6 +13,7 @@ public:
     void update(const ShareProcessor::SessionState&);
     void resized() override;
     void paint(juce::Graphics&) override;
+    void paintBehind(juce::Graphics&) override;
     void write() { if (entry.isShowing() && entry.isEnabled()) entry.grabKeyboardFocus(); }
 
     void play(const juce::String& url, const juce::String& title);
@@ -51,7 +53,7 @@ private:
     juce::Component list;
     std::vector<std::unique_ptr<Bubble>> bubbles;
     Entry entry;
-    juce::TextButton sendButton {"Send"}, closeButton {"Close Video"}, browserButton {"Open in Browser"};
+    glass::Button sendButton {"Send"}, closeButton {"Close Video"}, browserButton {"Open in Browser"};
     std::unique_ptr<Player> player;
     juce::String videoLink;
     int shownVersion = -1, newest = 0;

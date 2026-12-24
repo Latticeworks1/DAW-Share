@@ -28,6 +28,9 @@ juce::String typeText(const juce::String& extension)
     if (is("app exe msi dmg pkg sh command bat ps1 scr js vbs jar")) return "Program or script (can run code)";
     return ext.isEmpty() ? juce::String("Unknown type") : ext.toUpperCase() + " file";
 }
+
+// A field of one line is a pill; a taller one keeps the same corners.
+float fieldRadius(int height) { return juce::jmin((float) height / 2.0f, controlHeight / 2.0f); }
 }
 
 ShareEditor::Look::Look()
@@ -38,26 +41,56 @@ ShareEditor::Look::Look()
     setColour(juce::TooltipWindow::backgroundColourId, panel);
 }
 
-juce::Font ShareEditor::Look::getTextButtonFont(juce::TextButton& button, int height) { return face(height < 24 ? 11.0f : 13.0f, button.getProperties()["prominent"]); }
-
-void ShareEditor::Look::drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& fill, bool over, bool down)
+juce::Font ShareEditor::Look::getTextButtonFont(juce::TextButton& button, int height)
 {
-    if (fill.isTransparent() && ! over && ! down && ! button.hasKeyboardFocus(true)) return;
-    const auto area = button.getLocalBounds().toFloat().reduced(1.0f);
-    auto shade = fill.isTransparent() ? hairline : fill;
-    if (down) shade = shade.brighter(0.25f); else if (over) shade = shade.brighter(0.1f);
-    g.setColour(shade.withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.4f));
-    g.fillRoundedRectangle(area, corner);
+    return face(height < 28 ? 11.0f : height >= barHeight - 8 ? 14.0f : 13.0f, button.getProperties()["prominent"]);
+}
+
+void ShareEditor::Look::drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& fill, bool over, bool)
+{
+    const auto area = button.getLocalBounds().toFloat().reduced(glass::swell);
+    const bool plain = fill.isTransparent(); // text alone, until it is pointed at
+    auto* pressable = dynamic_cast<glass::Button*>(&button);
+    if (button.isEnabled() && pressable != nullptr && pressable->pressed() > 0.0f) pressable->paintLens(g, plain ? control : fill);
+    else if (! plain) glass::shape(g, area, 1000.0f, (over ? fill.brighter(0.12f) : fill).withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.4f));
+    else if (over && button.isEnabled())
+    {
+        g.setColour(hairline);
+        g.fillRoundedRectangle(area, area.getHeight() / 2);
+    }
     if (! button.hasKeyboardFocus(true)) return;
     g.setColour(accent.brighter(0.4f));
-    g.drawRoundedRectangle(area, corner, 2.0f);
+    g.drawRoundedRectangle(area, area.getHeight() / 2, 2.0f);
 }
 
 void ShareEditor::Look::drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool)
 {
-    g.setFont(getTextButtonFont(button, button.getHeight()));
     g.setColour(button.findColour(juce::TextButton::textColourOffId).withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.4f));
-    g.drawText(button.getButtonText(), button.getLocalBounds().reduced(8, 0), juce::Justification::centred, true);
+    if (button.getProperties()["arrow"])
+    {
+        const auto middle = button.getLocalBounds().toFloat().getCentre();
+        juce::Path arrow;
+        arrow.startNewSubPath(middle.translated(0.0f, 5.5f));
+        arrow.lineTo(middle.translated(0.0f, -5.5f));
+        arrow.startNewSubPath(middle.translated(-4.5f, -1.0f));
+        arrow.lineTo(middle.translated(0.0f, -5.5f));
+        arrow.lineTo(middle.translated(4.5f, -1.0f));
+        g.strokePath(arrow, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        return;
+    }
+    g.setFont(getTextButtonFont(button, button.getHeight()));
+    g.drawText(button.getButtonText(), button.getLocalBounds().reduced(6, 0), juce::Justification::centred, true);
+}
+
+// One short curve that follows the corner of the window.
+void ShareEditor::Look::drawCornerResizer(juce::Graphics& g, int width, int height, bool over, bool dragging)
+{
+    juce::Path curve;
+    const float side = (float) juce::jmin(width, height), end = side - 5.0f;
+    curve.startNewSubPath(end, side * 0.4f);
+    curve.quadraticTo(end, end, side * 0.4f, end);
+    g.setColour(muted.withAlpha(over || dragging ? 0.9f : 0.4f));
+    g.strokePath(curve, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
 void ShareEditor::Look::drawProgressBar(juce::Graphics& g, juce::ProgressBar&, int width, int height, double progress, const juce::String&)
@@ -71,15 +104,15 @@ void ShareEditor::Look::drawProgressBar(juce::Graphics& g, juce::ProgressBar&, i
 
 void ShareEditor::Look::fillTextEditorBackground(juce::Graphics& g, int width, int height, juce::TextEditor&)
 {
-    g.setColour(raised);
-    g.fillRoundedRectangle(0.0f, 0.0f, (float) width, (float) height, corner);
+    g.setColour(control);
+    g.fillRoundedRectangle(0.0f, 0.0f, (float) width, (float) height, fieldRadius(height));
 }
 
 void ShareEditor::Look::drawTextEditorOutline(juce::Graphics& g, int width, int height, juce::TextEditor& editor)
 {
     const bool focused = editor.hasKeyboardFocus(true) && ! editor.isReadOnly();
     g.setColour(focused ? accent.brighter(0.4f) : hairline);
-    g.drawRoundedRectangle(juce::Rectangle<float>((float) width, (float) height).reduced(focused ? 1.0f : 0.5f), corner, focused ? 2.0f : 1.0f);
+    g.drawRoundedRectangle(juce::Rectangle<float>((float) width, (float) height).reduced(focused ? 1.0f : 0.5f), fieldRadius(height), focused ? 2.0f : 1.0f);
 }
 
 void ShareEditor::NetworkPanel::update(const ShareProcessor::SessionState& s)
@@ -124,9 +157,8 @@ void ShareEditor::NetworkPanel::update(const ShareProcessor::SessionState& s)
 
 void ShareEditor::NetworkPanel::paint(juce::Graphics& g)
 {
-    g.setColour(raised);
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 8.0f);
-    auto area = getLocalBounds().reduced(12, 10);
+    glass::shape(g, getLocalBounds().toFloat(), card, control);
+    auto area = getLocalBounds().reduced(16, 10);
     const int rowHeight = area.getHeight() / 2, column = area.getWidth() / 4;
     for (size_t i = 0; i < cells.size(); ++i)
     {
@@ -146,7 +178,7 @@ ShareEditor::OfferPanel::OfferPanel()
     {
         addAndMakeVisible(*button);
         button->setColour(juce::TextButton::textColourOffId, text);
-        button->setColour(juce::TextButton::buttonColourId, panel);
+        button->setColour(juce::TextButton::buttonColourId, control);
     }
     accept.setColour(juce::TextButton::buttonColourId, accent);
     accept.setColour(juce::TextButton::textColourOffId, onFill);
@@ -192,16 +224,16 @@ void ShareEditor::OfferPanel::showRing(const juce::String& from)
     repaint();
 }
 
-juce::Rectangle<int> ShareEditor::OfferPanel::card() const { return getLocalBounds().withSizeKeepingCentre(360, 290); }
+juce::Rectangle<int> ShareEditor::OfferPanel::card() const { return getLocalBounds().withSizeKeepingCentre(360, 294); }
+
+void ShareEditor::OfferPanel::paintBehind(juce::Graphics& g) { glass::shape(g, card().toFloat(), 26.0f, raised); }
 
 void ShareEditor::OfferPanel::paint(juce::Graphics& g)
 {
-    g.fillAll(juce::Colours::black.withAlpha(0.65f));
+    g.fillAll(juce::Colours::black.withAlpha(0.6f));
     auto area = card();
-    g.setColour(raised);
-    g.fillRoundedRectangle(area.toFloat(), 12.0f);
-    g.setColour(hairline);
-    g.drawRoundedRectangle(area.toFloat().reduced(0.5f), 12.0f, 1.0f);
+    glass::shadow(g, area.toFloat(), 26.0f);
+    paintBehind(g);
     area.reduce(20, 18);
     g.setColour(text);
     g.setFont(face(13.0f));
@@ -209,7 +241,7 @@ void ShareEditor::OfferPanel::paint(juce::Graphics& g)
     area.removeFromTop(14);
     const auto icon = area.removeFromTop(92).withSizeKeepingCentre(74, 92).toFloat();
     g.setColour(text);
-    g.fillRoundedRectangle(icon, 8.0f);
+    g.fillRoundedRectangle(icon, 14.0f);
     g.setColour(background);
     g.setFont(face(15.0f, true));
     g.drawFittedText(extension.isEmpty() ? "?" : extension.toUpperCase(), icon.toNearestInt().reduced(6), juce::Justification::centred, 1);
@@ -269,8 +301,8 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
         label.setBorderSize({});
         label.setMinimumHorizontalScale(1.0f);
     };
-    style(headline, 20.0f, text, true);
-    style(detail, 13.0f, muted);
+    style(headline, 36.0f, text, true);
+    style(detail, 15.0f, muted);
     style(roomCode, 44.0f, text, true);
     style(transferText, 12.0f, text);
     style(receivedHeading, 12.0f, muted);
@@ -286,9 +318,10 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
                          &chatButton, &sendButton, &liveButton, &recordButton, &listenButton, &pauseButton, &updateButton, &networkButton})
     {
         addChildComponent(*button);
-        colour(*button, panel);
+        colour(*button, control);
     }
     for (auto* button : {&connectButton, &updateButton}) prominent(*button, true);
+    for (auto* button : {&recordButton, &sendButton, &pauseButton, &listenButton}) colour(*button, juce::Colours::transparentBlack);
     colour(networkButton, juce::Colours::transparentBlack, muted);
     networkButton.setVisible(true);
     networkButton.onClick = [this] { share.showNetwork = ! share.showNetwork; refresh(); };
@@ -297,7 +330,7 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     ownCode.setTitle("Your code");
     bar.setTitle("Transfer");
     bar.setPercentageDisplay(false);
-    for (auto& handle : drags) { addChildComponent(handle); colour(handle, panel); }
+    for (auto& handle : drags) { addChildComponent(handle); colour(handle, control); }
     addChildComponent(bar);
     bar.setColour(juce::ProgressBar::foregroundColourId, accent);
     addChildComponent(ownCode);
@@ -383,7 +416,7 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     for (auto& contact : contacts)
     {
         addChildComponent(contact);
-        colour(contact, panel);
+        colour(contact, control);
         contact.onClick = [this, &contact] { share.askToConnect(contact.getComponentID()); refresh(); };
     }
     for (auto& label : contactStates) style(label, 12.0f, good);
@@ -392,7 +425,7 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     addChildComponent(nameEntry);
     nameEntry.setTitle("Your name");
     nameEntry.setFont(face(13.0f));
-    nameEntry.setIndents(8, 6);
+    nameEntry.setIndents(12, 8);
     nameEntry.setInputRestrictions(People::longestName);
     nameEntry.setColour(juce::TextEditor::textColourId, text);
     nameEntry.setText(share.snapshot().myName, false);
@@ -418,7 +451,7 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     pause.agree.onClick = [this] { share.agreeToPause(); refresh(); };
     setResizable(true, true);
     limitSize();
-    setSize(640 + (share.showChat ? chatWidth : 0), 500);
+    setSize(640 + (share.showChat ? chatWidth : 0), 440);
     startTimerHz(10);
     refresh();
 }
@@ -432,14 +465,24 @@ void ShareEditor::limitSize()
     setResizeLimits(560 + more, 420, 1200 + more, 900);
 }
 
-void ShareEditor::paint(juce::Graphics& g)
+void ShareEditor::paintBehind(juce::Graphics& g)
 {
     g.fillAll(background);
+    if (! glow.isTransparent())
+    {
+        const auto source = juce::Point<float>((float) stage.getCentreX(), (float) stage.getBottom());
+        const float high = (float) stage.getHeight() * 0.5f, wide = (float) stage.getWidth() * 0.72f;
+        juce::FillType light(juce::ColourGradient(glow, source, glow.withAlpha(0.0f), source.translated(high, 0.0f), true));
+        light.transform = juce::AffineTransform::scale(wide / high, 1.0f, source.x, source.y);
+        g.setFillType(light);
+        g.fillRect(getLocalBounds());
+    }
+    if (group.isEmpty()) return;
+    const auto area = group.toFloat().reduced(glass::swell);
+    glass::shadow(g, area, area.getHeight() / 2);
+    glass::shape(g, area, area.getHeight() / 2, raised.withAlpha(0.72f));
     g.setColour(hairline);
-    g.fillRect(0, footerLine, chat.isVisible() ? chat.getX() : getWidth(), 1);
-    if (tone.isTransparent()) return;
-    g.setColour(tone);
-    g.fillEllipse(dot.toFloat());
+    for (const int x : dividers) g.fillRect((float) x - 0.5f, area.getCentreY() - 9.0f, 1.0f, 18.0f);
 }
 
 // Hidden controls take no room, so each state is laid out from the top with only what it uses.
@@ -449,12 +492,13 @@ void ShareEditor::resized()
     pause.setBounds(getLocalBounds());
     auto area = getLocalBounds();
     if (chat.isVisible()) chat.setBounds(area.removeFromRight(juce::jlimit(juce::jmin(ChatPanel::narrowest, getWidth() / 2), ChatPanel::widest, getWidth() - 640)));
-    auto footer = area.removeFromBottom(32).reduced(margin, 5);
-    footerLine = area.getBottom();
-    networkButton.setBounds(footer.removeFromRight(100).translated(8, 0)); // its text ends at the margin
-    version.setBounds(footer.withTrimmedTop(4));
+    stage = area;
+    auto footer = area.removeFromBottom(36).reduced(margin, 4);
+    networkButton.setBounds(footer.removeFromRight(100).translated(12, 0)); // its text ends at the margin
+    version.setBounds(footer.withTrimmedTop(8));
     area.reduce(margin, 0);
     area.removeFromTop(margin);
+    layOutBar(area);
     if (network.isVisible())
     {
         area.removeFromBottom(12);
@@ -465,43 +509,43 @@ void ShareEditor::resized()
     {
         auto line = area.removeFromBottom(controlHeight);
         if (updateButton.isVisible()) updateButton.setBounds(line.removeFromRight(150).withTrimmedLeft(10));
-        notice.setBounds(line.withTrimmedTop(6));
+        notice.setBounds(line.withTrimmedTop(9));
         area.removeFromBottom(8);
     }
 
-    auto top = area.removeFromTop(controlHeight);
-    if (endButton.isVisible()) endButton.setBounds(top.removeFromRight(104));
-    if (chatButton.isVisible()) chatButton.setBounds(top.removeFromRight(endButton.isVisible() ? 112 : 104).withTrimmedRight(endButton.isVisible() ? 8 : 0));
-    if (! tone.isTransparent())
-    {
-        dot = top.removeFromLeft(10).withSizeKeepingCentre(10, 10);
-        top.removeFromLeft(8);
-    }
-    headline.setBounds(top.withTrimmedTop(2));
+    auto top = area.removeFromTop(44);
+    auto corner = top.withHeight(controlHeight);
+    if (endButton.isVisible()) endButton.setBounds(corner.removeFromRight(106).translated(2, 0));
+    if (chatButton.isVisible()) { corner.removeFromRight(endButton.isVisible() ? 4 : 0); chatButton.setBounds(corner.removeFromRight(104)); }
+    headline.setBounds(top.withRight(corner.getRight() - 8));
+    // The largest size at which the words fit.
+    float points = 36.0f;
+    while (points > 20.0f && juce::GlyphArrangement::getStringWidth(face(points, true), headline.getText()) > (float) headline.getWidth()) points -= 2.0f;
+    headline.setFont(face(points, true));
+    area.removeFromTop(4);
+    detail.setBounds(area.removeFromTop(40));
     area.removeFromTop(8);
-    detail.setBounds(area.removeFromTop(36));
-    area.removeFromTop(12);
 
     for (size_t i = 0; i < contacts.size(); ++i)
         if (contacts[i].isVisible())
         {
             auto row = area.removeFromTop(controlHeight);
-            contacts[i].setBounds(row.removeFromLeft(240));
-            contactStates[i].setBounds(row.withTrimmedLeft(12).withTrimmedTop(7));
-            area.removeFromTop(8);
+            contacts[i].setBounds(row.removeFromLeft(240).translated(-2, 0)); // its edge, not its bounds, is at the margin
+            contactStates[i].setBounds(row.withTrimmedLeft(12).withTrimmedTop(10));
+            area.removeFromTop(2);
         }
     for (auto* choice : {&reconnectButton, &startButton, &joinButton})
         if (choice->isVisible())
         {
-            choice->setBounds(area.removeFromTop(controlHeight).removeFromLeft(240));
-            area.removeFromTop(8);
+            choice->setBounds(area.removeFromTop(controlHeight).removeFromLeft(240).translated(-2, 0));
+            area.removeFromTop(2);
         }
 
     if (nameEntry.isVisible())
     {
         auto row = area.removeFromTop(controlHeight);
-        nameEntry.setBounds(row.removeFromLeft(240));
-        nameLabel.setBounds(row.withTrimmedLeft(12).withTrimmedTop(7));
+        nameEntry.setBounds(row.removeFromLeft(240).reduced(2).translated(-2, 0));
+        nameLabel.setBounds(row.withTrimmedLeft(12).withTrimmedTop(10));
     }
     if (roomCode.isVisible())
     {
@@ -525,18 +569,6 @@ void ShareEditor::resized()
     }
     else if (pasteButton.isVisible()) pasteButton.setBounds(area.removeFromTop(controlHeight).removeFromLeft(240));
 
-    juce::Array<juce::Component*> actions;
-    for (auto* action : {&liveButton, &recordButton, &sendButton, &listenButton})
-        if (action->isVisible()) actions.add(action);
-    if (! actions.isEmpty())
-    {
-        auto row = area.removeFromTop(controlHeight);
-        const int width = juce::jmin(140, (row.getWidth() - 8 * (actions.size() - 1)) / actions.size());
-        for (auto* action : actions) { action->setBounds(row.removeFromLeft(width)); row.removeFromLeft(8); }
-    }
-
-    if (pauseButton.isVisible()) pauseButton.setBounds(area.removeFromTop(controlHeight + 8).withTrimmedTop(8).removeFromLeft(140));
-
     if (bar.isVisible())
     {
         area.removeFromTop(14);
@@ -550,6 +582,38 @@ void ShareEditor::resized()
         for (auto& handle : drags)
             if (handle.isVisible()) handle.setBounds(area.removeFromTop(area.getHeight() >= 34 ? 34 : 0).reduced(0, 3));
     }
+}
+
+// Go Live, and beside it the other actions in one group, along the bottom of the area it is given.
+void ShareEditor::layOutBar(juce::Rectangle<int>& area)
+{
+    std::vector<juce::TextButton*> others;
+    for (auto* action : {&recordButton, &sendButton, &pauseButton, &listenButton}) if (action->isVisible()) others.push_back(action);
+    juce::Rectangle<int> together;
+    std::vector<int> between;
+    if (liveButton.isVisible() || ! others.empty())
+    {
+        auto row = area.removeFromBottom(barHeight);
+        area.removeFromBottom(4);
+        const auto words = [](juce::TextButton& button) { return (int) std::ceil(juce::GlyphArrangement::getStringWidth(face(14.0f, true), button.getButtonText())); };
+        const int gap = liveButton.isVisible() && ! others.empty() ? 8 : 0;
+        int text = liveButton.isVisible() ? words(liveButton) : 0;
+        for (auto* action : others) text += words(*action);
+        const int count = (int) others.size() + (liveButton.isVisible() ? 1 : 0);
+        const int side = juce::jlimit(6, 22, (row.getWidth() - gap - text) / (2 * count)); // room beside each label
+        row = row.withSizeKeepingCentre(text + 2 * count * side + gap, barHeight);
+        if (liveButton.isVisible()) { liveButton.setBounds(row.removeFromLeft(words(liveButton) + 2 * side)); row.removeFromLeft(gap); }
+        if (! others.empty()) together = row;
+        for (auto* action : others)
+        {
+            action->setBounds(row.removeFromLeft(words(*action) + 2 * side).reduced(2, 4));
+            if (action != others.back()) between.push_back(row.getX());
+        }
+    }
+    if (together == group && between == dividers) return;
+    group = together;
+    dividers = between;
+    repaint();
 }
 
 // What the session is doing decides the headline, the instruction and which controls exist. Events and problems go to the
@@ -575,12 +639,15 @@ void ShareEditor::refresh()
     juce::String title, instruction;
     if (s.open)
     {
-        title = "Connected";
+        const int seconds = (int) s.takeSeconds;
+        title = s.live ? juce::String("Live")
+              : s.recording ? "Recording " + juce::String(seconds / 60) + ":" + juce::String(seconds % 60).paddedLeft('0', 2)
+              : s.listening && s.hearing ? juce::String("Listening") : juce::String("Connected");
         instruction = s.live ? (! s.theyAccept ? "Waiting for them to accept your audio."
                                : s.theyHear ? "They are hearing your audio."
                                : s.cannotReport ? "Your audio is reaching them. Their version cannot confirm that it plays."
                                                 : "They accepted. Nothing is playing on their side.")
-                    : s.recording ? "Recording. They get the take when you stop."
+                    : s.recording ? "They get the take when you stop."
                     : s.listening ? (s.hearing ? "You are hearing their audio." : "You accepted. Nothing of theirs is playing.")
                                   : "Send a file, or drop one on this window.";
     }
@@ -635,13 +702,15 @@ void ShareEditor::refresh()
     headline.setText(title, juce::dontSendNotification);
     detail.setText(instruction, juce::dontSendNotification);
 
-    const auto dotColour = s.open ? good : idle && ! s.lookingUp ? juce::Colours::transparentBlack : warning;
-    if (dotColour != tone) { tone = dotColour; repaint(); }
+    const bool capturing = s.live || s.recording;
+    headline.setColour(juce::Label::textColourId, capturing && s.open ? danger : text);
+    const auto light = capturing ? glowLive : s.open ? glowReady : idle && ! s.lookingUp ? juce::Colours::transparentBlack : glowWaiting;
+    if (light != glow) { glow = light; repaint(); }
 
     bool anyoneHere = false;
     const bool knowsPeople = shortCodes && ! s.people.isEmpty();
     // Rows between the instruction and the message line. What does not fit is left out, the least needed first.
-    int rows = (getHeight() - 184 - (share.showNetwork ? NetworkPanel::height + 12 : 0)) / (controlHeight + 8) - 2;
+    int rows = (getHeight() - 194 - (share.showNetwork ? NetworkPanel::height + 12 : 0)) / (controlHeight + 2) - 2;
     const int room = knowsPeople ? juce::jlimit(1, (int) contacts.size(), rows - (s.canReconnect ? 2 : 1)) : 0;
     rows -= juce::jmin(room, s.people.size());
     const bool offerReconnect = s.canReconnect && (rows > 0 || ! knowsPeople);
@@ -690,16 +759,13 @@ void ShareEditor::refresh()
     sendButton.setVisible(s.open);
     liveButton.setVisible(share.canStream && (canCapture || s.live));
     liveButton.setEnabled(s.live || ! s.recording);
-    liveButton.setButtonText(s.live ? "Stop Live" : "Go Live");
+    liveButton.setButtonText(s.live ? "Stop" : "Go Live");
     prominent(liveButton, true);
     if (s.live) colour(liveButton, stopping, onFill);
-    prominent(sendButton, ! share.canStream);
     recordButton.setVisible(share.canStream && (canCapture || s.recording));
     recordButton.setEnabled(s.recording || ! s.live);
-    const int seconds = (int) s.takeSeconds;
-    recordButton.setButtonText(s.recording ? "Stop and Send  " + juce::String(seconds / 60) + ":" + juce::String(seconds % 60).paddedLeft('0', 2)
-                                           : juce::String("Record"));
-    colour(recordButton, s.recording ? stopping : panel, s.recording ? onFill : text);
+    recordButton.setButtonText(s.recording ? "Stop and Send" : "Record");
+    colour(recordButton, s.recording ? stopping : juce::Colours::transparentBlack, s.recording ? onFill : text);
     listenButton.setVisible(s.open && s.listening);
     pauseButton.setVisible(s.open);
     pauseButton.setButtonText(s.pauseRequest == Request::none ? "Ask to Pause" : "Cancel Request");
