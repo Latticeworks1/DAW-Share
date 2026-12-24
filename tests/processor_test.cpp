@@ -1,4 +1,5 @@
 // Drives two ShareProcessor instances through the same calls the editor makes: host, join, reply, send, receive.
+#include "layout_audit.h"
 #include "ChatPanel.h"
 #include "PluginProcessor.h"
 #include "Updates.h"
@@ -180,6 +181,12 @@ int main()
     host.hostAway = guest.hostAway = [] { return true; };
     host.pairingFile = folder.getChildFile("host.json"); // never the user's saved pairing
     guest.pairingFile = folder.getChildFile("guest.json");
+    // Only the layout of every screen: DAW_SHARE_LAYOUT=/path/for/pictures
+    if (const auto path = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_LAYOUT", {}); path.isNotEmpty())
+    {
+        host.prepareToPlay(48000.0, 480);
+        return layout::audit(host, path) == 0 ? 0 : 1;
+    }
     // Pictures of the smallest window: DAW_SHARE_SNAPSHOT_NETWORK=/path/to/name
     const auto smallest = [](ShareProcessor& side, const juce::String& path)
     {

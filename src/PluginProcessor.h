@@ -149,6 +149,7 @@ public:
     };
     // Whether the person here can see the plugin window. Replaced by tests.
     std::function<bool()> windowShowing = [this] { return window != nullptr && window->isShowing(); };
+    std::function<void(SessionState&)> staged; // for tests: what the window is told in place of what is happening
     // On Windows the DAW must find its device free when it comes to the front again, so it has to be elsewhere.
     std::function<bool()> hostAway = []
     {

@@ -5,7 +5,7 @@ using namespace style;
 
 namespace
 {
-constexpr int inset = 14, outside = 10, playerSmallest = 200; // YouTube asks for at least 200 by 200
+constexpr int inset = 16, outside = 10, playerSmallest = 200; // YouTube asks for at least 200 by 200
 
 juce::WebBrowserComponent::Options webOptions()
 {
@@ -96,10 +96,10 @@ public:
         textArea = cardArea = {};
         if (said.getText().isNotEmpty())
         {
-            layout.createLayout(said, (float) (most - 20));
+            layout.createLayout(said, (float) (most - 24));
             float used = 0;
             for (const auto& line : layout) used = juce::jmax(used, line.getLineBoundsX().getEnd());
-            textArea = {0, 0, juce::jmin(most, (int) std::ceil(used) + 20), (int) std::ceil(layout.getHeight()) + 12};
+            textArea = {0, 0, juce::jmin(most, (int) std::ceil(used) + 24), (int) std::ceil(layout.getHeight()) + 14};
             y = textArea.getBottom();
         }
         if (url.isNotEmpty())
@@ -143,9 +143,9 @@ public:
     {
         if (! textArea.isEmpty())
         {
-            g.setColour(message.mine ? accent : style::panel);
+            g.setColour(message.mine ? accent : juce::Colour(0x18ffffff));
             g.fillRoundedRectangle(textArea.toFloat(), juce::jmin(card, (float) textArea.getHeight() / 2));
-            layout.draw(g, textArea.toFloat().reduced(10.0f, 6.0f).withWidth((float) textArea.getWidth()));
+            layout.draw(g, textArea.toFloat().reduced(12.0f, 7.0f).withWidth((float) textArea.getWidth()));
         }
         if (! cardArea.isEmpty())
         {
@@ -216,7 +216,7 @@ private:
 
     juce::String linkAt(juce::Point<float> where) const
     {
-        const auto origin = textArea.toFloat().reduced(10.0f, 6.0f).getPosition();
+        const auto origin = textArea.toFloat().reduced(12.0f, 7.0f).getPosition();
         if (textArea.isEmpty()) return {};
         for (const auto& line : layout)
             for (const auto* run : line.runs)
@@ -320,11 +320,11 @@ void ChatPanel::paint(juce::Graphics& g)
     if (player) { g.setColour(juce::Colours::black); g.fillRect(player->getBounds()); }
 }
 
-// A card of its own, the same distance from the window's edges all round.
+// A card of its own, the same distance from the window's edges all round. Dark enough to read on whatever is behind it.
 void ChatPanel::paintBehind(juce::Graphics& g)
 {
-    g.setColour(raised);
-    g.fillRoundedRectangle(getLocalBounds().withTrimmedLeft(outside / 2).reduced(outside / 2, outside).withTrimmedRight(outside / 2).toFloat(), card);
+    const auto area = getLocalBounds().withTrimmedLeft(outside / 2).reduced(outside / 2, outside).withTrimmedRight(outside / 2).toFloat();
+    glass::pane(g, *this, area, 20.0f, juce::Colour(0x0fffffff));
 }
 
 void ChatPanel::resized()
@@ -351,10 +351,10 @@ void ChatPanel::resized()
         area.removeFromTop(6);
         videoTitle.setBounds(area.removeFromTop(18));
         area.removeFromTop(4);
-        auto row = area.removeFromTop(24);
-        closeButton.setBounds(row.removeFromLeft(96));
-        row.removeFromLeft(8);
-        browserButton.setBounds(row.removeFromLeft(120));
+        auto row = area.removeFromTop(32);
+        closeButton.setBounds(row.removeFromLeft(112));
+        row.removeFromLeft(gap - 4);
+        browserButton.setBounds(row.removeFromLeft(148));
         area.removeFromTop(8);
     }
     viewport.setBounds(area);

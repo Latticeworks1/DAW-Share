@@ -10,10 +10,15 @@ int slowFrames = 0;                           // message thread only; after thre
 float limit(float v) { return juce::jlimit(0.0f, 1.0f, v); }
 float smooth(float from, float to, float v) { v = limit((v - from) / (to - from)); return v * v * (3.0f - 2.0f * v); }
 
-// Light falls from above, so the rim is brightest at the top.
+// Light falls from the upper left and leaves at the lower right, so those two parts of the rim are lit.
 juce::ColourGradient rim(juce::Rectangle<float> area)
 {
-    return juce::ColourGradient::vertical(juce::Colours::white.withAlpha(0.34f), area.getY(), juce::Colours::white.withAlpha(0.08f), area.getBottom());
+    const auto white = [](float alpha) { return juce::Colours::white.withAlpha(alpha); };
+    const float reach = juce::jmin(area.getWidth(), area.getHeight() * 3.0f);
+    juce::ColourGradient light(white(0.34f), area.getCentreX() - reach / 2, area.getY(), white(0.16f), area.getCentreX() + reach / 2, area.getBottom(), false);
+    light.addColour(0.35, white(0.09f));
+    light.addColour(0.65, white(0.04f));
+    return light;
 }
 
 // What a pill of convex glass shows of the picture behind it. Near the edge a ray is bent towards the middle, each colour
@@ -58,10 +63,10 @@ juce::Image refract(const juce::Image& behind, float scale, juce::Colour tint, f
             for (int c = 0; c < 3; ++c)
             {
                 const float spread = (float) (c - 1);
-                float value = sample((float) column + nx * bend * (1.0f + 0.12f * spread), (float) row + ny * bend * (1.0f + 0.12f * spread), c);
+                float value = sample((float) column + nx * bend * (1.0f + 0.05f * spread), (float) row + ny * bend * (1.0f + 0.05f * spread), c);
                 value += (ink[c] - value) * body;
                 value += (1.0f - value) * 0.07f * amount;
-                const float line = smooth(-(1.2f + 1.6f * amount) * scale, -0.3f * scale, distance - spread * 0.7f * scale * amount);
+                const float line = smooth(-(1.2f + 1.6f * amount) * scale, -0.3f * scale, distance - spread * 0.25f * scale * amount);
                 value += (1.0f - value) * line * shine;
                 channels[c] = (juce::uint8) juce::roundToInt(limit(value) * cover * 255.0f);
             }
@@ -79,6 +84,33 @@ void glass::shape(juce::Graphics& g, juce::Rectangle<float> area, float radius, 
     g.fillRoundedRectangle(area, radius);
     g.setGradientFill(rim(area));
     g.drawRoundedRectangle(area.reduced(0.5f), radius - 0.5f, 1.0f);
+}
+
+void glass::pane(juce::Graphics& g, const juce::Component& component, juce::Rectangle<float> area, float radius, juce::Colour fill)
+{
+    radius = juce::jmin(radius, area.getHeight() * 0.5f, area.getWidth() * 0.5f);
+    for (auto* parent = component.getParentComponent(); parent != nullptr; parent = parent->getParentComponent())
+        if (auto* surface = dynamic_cast<Surface*>(parent))
+        {
+            if (const auto picture = surface->frosted(); picture.isValid())
+            {
+                const juce::Graphics::ScopedSaveState state(g);
+                juce::Path outline;
+                outline.addRoundedRectangle(area, radius);
+                g.reduceClipRegion(outline);
+                g.setOpacity(1.0f);
+                g.drawImage(picture, component.getLocalArea(parent, parent->getLocalBounds()).toFloat());
+            }
+            break;
+        }
+    shape(g, area, radius, fill);
+}
+
+juce::Rectangle<int> glass::Button::face() const
+{
+    const auto area = getLocalBounds().withTrimmedBottom(caption);
+    const int side = juce::jmin(area.getWidth(), area.getHeight());
+    return round ? area.withSizeKeepingCentre(side, side) : area;
 }
 
 // A few wide, faint shapes in place of a blur.
@@ -109,11 +141,11 @@ void glass::Button::timerCallback()
 
 void glass::Button::paintLens(juce::Graphics& g, juce::Colour tint)
 {
-    const auto area = getLocalBounds().toFloat();
-    if (slowFrames >= 3) { shape(g, area.reduced(swell), 1000.0f, tint.brighter(0.25f)); return; }
+    const auto area = face();
+    if (slowFrames >= 3) { shape(g, area.toFloat().reduced(swell), 1000.0f, tint.brighter(0.25f)); return; }
     const double started = juce::Time::getMillisecondCounterHiRes();
     const float scale = juce::jlimit(1.0f, 3.0f, (float) g.getInternalContext().getPhysicalPixelScaleFactor());
-    const int width = juce::roundToInt((float) (getWidth() + 2 * pad) * scale), height = juce::roundToInt((float) (getHeight() + 2 * pad) * scale);
+    const int width = juce::roundToInt((float) (area.getWidth() + 2 * pad) * scale), height = juce::roundToInt((float) (area.getHeight() + 2 * pad) * scale);
     if (behind.isNull() || behindScale != scale || behind.getWidth() != width || behind.getHeight() != height)
     {
         behindScale = scale;
@@ -122,12 +154,12 @@ void glass::Button::paintLens(juce::Graphics& g, juce::Colour tint)
             if (auto* surface = dynamic_cast<Surface*>(parent))
             {
                 juce::Graphics picture(behind);
-                const auto origin = parent->getLocalPoint(this, juce::Point<int>());
+                const auto origin = parent->getLocalPoint(this, area.getPosition());
                 picture.addTransform(juce::AffineTransform::translation((float) (pad - origin.x), (float) (pad - origin.y)).scaled(scale));
                 surface->paintBehind(picture);
                 break;
             }
     }
-    g.drawImage(refract(behind, scale, tint, smooth(0.0f, 1.0f, amount)), area);
+    g.drawImage(refract(behind, scale, tint, smooth(0.0f, 1.0f, amount)), area.toFloat());
     slowFrames = juce::Time::getMillisecondCounterHiRes() - started > slowestMilliseconds ? slowFrames + 1 : 0;
 }

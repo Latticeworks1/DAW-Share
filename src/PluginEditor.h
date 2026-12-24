@@ -1,6 +1,7 @@
 #pragma once
 #include "ChatPanel.h"
 #include "Glass.h"
+#include "Backdrop.h"
 #include "PluginProcessor.h"
 #include "Updates.h"
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -16,6 +17,7 @@ public:
     void resized() override;
     void paint(juce::Graphics& g) override { paintBehind(g); }
     void paintBehind(juce::Graphics&) override;
+    juce::Image frosted() const override { return backdrop.frosted(); }
     bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
     void filesDropped(const juce::StringArray&, int, int) override;
 private:
@@ -39,7 +41,7 @@ private:
         NetworkPanel() { setTitle("Network"); setInterceptsMouseClicks(false, false); }
         void update(const ShareProcessor::SessionState&);
         void paint(juce::Graphics&) override;
-        static constexpr int height = 96;
+        static constexpr int height = 108, added = height + 14 + 2 * 12; // and what the window grows by: itself, the version, and a gap for each
     private:
         struct Cell { juce::String label, value; };
         std::array<Cell, 8> cells;
@@ -76,6 +78,7 @@ private:
         std::function<void(bool)> onAnswer;
     private:
         juce::Rectangle<int> card() const;
+        juce::Rectangle<int> icon, titleArea, nameArea, detailArea;
         juce::String title, name, detail, extension;
         glass::Button decline {"Decline"}, accept {"Accept"};
     };
@@ -92,7 +95,10 @@ private:
     void refresh();
     void limitSize();
     void layOutBar(juce::Rectangle<int>& area);
-    static constexpr int chatWidth = 340; // what opening it adds to the window
+    void layOutReceived(juce::Rectangle<int>& area, int spare);
+    int layOutChoices(const std::vector<juce::TextButton*>&, juce::Rectangle<int> area, bool place) const;
+    juce::Point<int> smallest() const;
+    static constexpr int chatWidth = 340, widthAtFirst = 520, heightAtFirst = 420; // what opening it adds to the window
     Look look; // before the controls that use it
     ShareProcessor& share;
     bool joining = false; // Join was pressed and no code has been entered yet
@@ -112,23 +118,21 @@ private:
     juce::String extraCopy;          // where a second installed copy is, if there is one
     NetworkPanel network;
     glass::Button networkButton;
-    // The controls of a session float at the bottom: Go Live on its own, the others in one group.
+    // The controls of a session are one bar of glass that floats at the bottom.
     juce::Rectangle<int> group;
-    std::vector<int> dividers;
-    juce::Rectangle<int> stage;      // the window without the chat
     double progress = 0.0;
     juce::ProgressBar bar {progress};
     std::array<DragHandle, 6> drags; // newest received files first
-    juce::Colour glow;               // what the session is doing; transparent while there is none
+    Backdrop backdrop;
     juce::uint32 copiedUntil = 0;
     ChatPanel chat {share};
     glass::Button chatButton;
     OfferPanel offer;
     PausePanel pause;
     std::array<glass::Button, 4> contacts; // the most recent people
-    std::array<juce::Label, 4> contactStates;
     juce::Label nameLabel;
     juce::TextEditor nameEntry;
+    juce::TooltipWindow tips {this}; // names the controls that are only a symbol
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String lastError;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShareEditor)
