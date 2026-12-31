@@ -126,4 +126,10 @@ if(BUILD_TESTING)
     target_link_libraries(ProcessorTest PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto Opus::opus
         juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags)
     add_test(NAME processor COMMAND ProcessorTest)
+
+    # The code server on this computer, then two processors that find each other by username through it.
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME usernames COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/server/test_friends.py" $<TARGET_FILE:ProcessorTest>)
+    endif()
 endif()

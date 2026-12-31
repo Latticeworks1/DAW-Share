@@ -307,13 +307,13 @@ void ShareEditor::OfferPanel::showLive()
     repaint();
 }
 
-void ShareEditor::OfferPanel::showRing(const juce::String& from)
+void ShareEditor::OfferPanel::showRing(const juce::String& from, bool byName)
 {
     about = About::ring;
     title = "Want to sesh?";
     name = from.isEmpty() ? juce::String("Someone you connected with") : from;
     extension = name.substring(0, 1);
-    detail = "They are asking now. No code is needed.";
+    detail = byName ? "Accepting shows them your IP address." : "They are asking now. No code is needed.";
     setVisible(true);
     toFront(false);
     resized();
@@ -427,12 +427,13 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     notice.setVisible(true);
 
     for (auto* button : {&startButton, &joinButton, &reconnectButton, &endButton, &connectButton, &copyButton, &pasteButton,
+                         &findButton, &signInButton, &askButton, &signOutButton,
                          &chatButton, &sendButton, &liveButton, &recordButton, &listenButton, &pauseButton, &updateButton, &networkButton})
     {
         addChildComponent(*button);
         colour(*button, control);
     }
-    for (auto* button : {&connectButton, &updateButton}) prominent(*button, true);
+    for (auto* button : {&connectButton, &updateButton, &signInButton, &askButton}) prominent(*button, true);
     for (auto* button : {&liveButton, &recordButton, &sendButton, &pauseButton, &listenButton}) colour(*button, juce::Colours::transparentBlack);
     for (auto* button : {&endButton, &chatButton, &networkButton}) button->round = true;
     endButton.getProperties().set("symbol", "close");
@@ -480,12 +481,36 @@ ShareEditor::ShareEditor(ShareProcessor& owner) : AudioProcessorEditor(owner), s
     {
         share.endSession();
         joining = true;
+        finding = false;
         roomEntry.clear();
         refresh();
         if (roomEntry.isShowing()) roomEntry.grabKeyboardFocus();
     };
     reconnectButton.onClick = [this] { share.reconnect(); refresh(); };
-    endButton.onClick = [this] { joining = false; share.endSession(); refresh(); };
+    endButton.onClick = [this] { joining = finding = false; share.account.cancelSignIn(); share.endSession(); refresh(); };
+    addChildComponent(usernameEntry);
+    usernameEntry.setTitle("Their username");
+    usernameEntry.setJustification(juce::Justification::centred);
+    usernameEntry.setFont(face(17.0f));
+    usernameEntry.setInputRestrictions(People::longestName);
+    usernameEntry.setTextToShowWhenEmpty("username", muted.withAlpha(0.5f));
+    usernameEntry.setColour(juce::TextEditor::textColourId, text);
+    findButton.onClick = [this]
+    {
+        share.endSession();
+        finding = true;
+        refresh();
+        if (usernameEntry.isShowing()) usernameEntry.grabKeyboardFocus();
+    };
+    signInButton.onClick = [this]
+    {
+        share.dismissMessage();
+        if (share.account.snapshot().signingIn) share.account.cancelSignIn(); else share.account.signIn();
+        refresh();
+    };
+    signOutButton.onClick = [this] { share.account.signOut(); refresh(); };
+    askButton.onClick = [this] { share.askUsername(usernameEntry.getText()); refresh(); };
+    usernameEntry.onReturnKey = askButton.onClick;
     connectButton.onClick = [this] { share.joinRoom(roomEntry.getText()); refresh(); };
     roomEntry.onReturnKey = connectButton.onClick;
     copyButton.onClick = [this]
@@ -661,11 +686,11 @@ void ShareEditor::resized()
     const int instruction = height(detail.getText(), detail.getFont(), across, 2);
     const int wrapped = balanced(detail.getText(), detail.getFont(), across, 2);
     std::vector<juce::TextButton*> choices, code;
-    for (auto* choice : {&startButton, &joinButton, &reconnectButton}) if (choice->isVisible()) choices.push_back(choice);
-    for (auto* action : {&connectButton, &copyButton, &pasteButton}) if (action->isVisible()) code.push_back(action);
+    for (auto* choice : {&startButton, &joinButton, &findButton, &reconnectButton}) if (choice->isVisible()) choices.push_back(choice);
+    for (auto* action : {&connectButton, &copyButton, &pasteButton, &signInButton, &askButton, &signOutButton}) if (action->isVisible()) code.push_back(action);
     int people = 0;
     for (auto& contact : contacts) if (contact.isVisible()) ++people;
-    const int field = roomCode.isVisible() ? 76 : roomEntry.isVisible() ? 52 : ownCode.isVisible() ? 94 : 0;
+    const int field = roomCode.isVisible() ? 76 : roomEntry.isVisible() || usernameEntry.isVisible() ? 52 : ownCode.isVisible() ? 94 : 0;
     const auto part = [](int high) { return high > 0 ? high + margin : 0; };
     const int middle = 34 + (instruction > 0 ? close + instruction : 0) + part(people > 0 ? 88 : 0) + part(layOutChoices(choices, area, false)) + part(field) + part(layOutChoices(code, area, false));
 
@@ -726,6 +751,7 @@ void ShareEditor::resized()
         const auto place = area.removeFromTop(field);
         roomCode.setBounds(place);
         roomEntry.setBounds(centred(place, 240));
+        usernameEntry.setBounds(centred(place, 280));
         ownCode.setBounds(centred(place, 480));
     }
     if (! code.empty())
@@ -825,9 +851,10 @@ void ShareEditor::refresh()
     if (share.staged) share.staged(s);
     using Phase = ShareProcessor::Phase;
     const bool idle = s.phase == Phase::idle;
-    if (! idle) joining = false;
+    if (! idle) joining = finding = false;
     const bool entering = idle && joining && ! s.lookingUp;
-    const bool choosing = idle && ! joining && ! s.lookingUp;
+    const bool searching = idle && finding && ! joining && ! s.lookingUp;
+    const bool choosing = idle && ! joining && ! finding && ! s.lookingUp;
     const bool waiting = ! idle && ! s.open;
     const bool lost = waiting && s.reconnecting;
     // Long codes are used without a code server, or when it failed during this exchange.
@@ -868,7 +895,8 @@ void ShareEditor::refresh()
     else if (s.asking.isNotEmpty() && s.phase == Phase::awaitingReply)
     {
         title = "Asking " + s.asking;
-        instruction = s.askingHere ? "Your request is on their screen. You connect when they accept."
+        instruction = s.askingByName ? "They see it if they are signed in and DAW Share is open. It waits three minutes."
+                    : s.askingHere ? "Your request is on their screen. You connect when they accept."
                                    : "Their DAW Share is not open. The request waits three minutes for them to open it.";
     }
     else if (readingOut)
@@ -893,6 +921,17 @@ void ShareEditor::refresh()
         title = "Enter their code";
         instruction = shortCodes ? "Six letters and numbers, read to you by the other person."
                                  : "Copy the code they sent you, then press Paste Code.";
+    }
+    else if (searching && s.account.signedIn)
+    {
+        title = "Who do you want to ask?";
+        instruction = "Type their Puter username. Yours is " + s.account.username + ".";
+    }
+    else if (searching)
+    {
+        title = "Find by username";
+        instruction = s.account.signingIn ? "Finish signing in to Puter in your browser."
+                                          : "Sign in with Puter in your browser. DAW Share reads only your username.";
     }
     else
     {
@@ -934,10 +973,16 @@ void ShareEditor::refresh()
     startButton.setVisible(choosing);
     joinButton.setVisible(choosing);
     reconnectButton.setVisible(choosing && s.canReconnect);
+    findButton.setVisible(choosing && shortCodes && s.account.offered);
+    signInButton.setVisible(searching && ! s.account.signedIn);
+    signInButton.setButtonText(s.account.signingIn ? "Cancel Sign-In" : "Sign In with Puter");
+    usernameEntry.setVisible(searching && s.account.signedIn);
+    askButton.setVisible(usernameEntry.isVisible());
+    signOutButton.setVisible(usernameEntry.isVisible());
     prominent(startButton, ! anyoneHere && (knowsPeople || ! s.canReconnect));
     prominent(reconnectButton, ! knowsPeople);
     endButton.setVisible(! choosing);
-    endButton.setButtonText(entering ? "Back" : s.open ? "Disconnect" : lost ? "Stop" : "Cancel");
+    endButton.setButtonText(entering || searching ? "Back" : s.open ? "Disconnect" : lost ? "Stop" : "Cancel");
     endButton.setTooltip(endButton.getButtonText());
 
     roomEntry.setVisible(entering && shortCodes);
@@ -1004,6 +1049,7 @@ void ShareEditor::refresh()
     }
     else if (s.liveDropping && (s.theyHear || s.cannotReport)) { message = "Too slow for lossless right now, so they hear compressed audio."; ink = warning; }
     else if (s.error.isNotEmpty()) { message = s.error; ink = danger; }
+    else if (idle && s.account.error.isNotEmpty()) { message = s.account.error; ink = danger; }
     else if (s.ownOutput) message = "DAW stopped: playing on default output.";
     else if (message.isEmpty() && s.peerOlder)
         message = "They have an older DAW Share" + (s.peerVersion.isEmpty() ? juce::String() : " (" + s.peerVersion + ")") + ". Ask them to update.";
@@ -1046,7 +1092,7 @@ void ShareEditor::refresh()
     if (const juce::String build(DAW_SHARE_BUILD); build.isNotEmpty()) versions << " (" << build << ")";
     if (s.open) versions << (s.peerVersion.isNotEmpty() ? ", they have " + s.peerVersion : juce::String(", their version is unknown"));
     version.setText(versions, juce::dontSendNotification);
-    networkButton.setVisible(! choosing && ! entering);
+    networkButton.setVisible(! choosing && ! entering && ! searching);
     network.setVisible(share.showNetwork && networkButton.isVisible());
     version.setVisible(choosing || network.isVisible());
     if (network.isVisible()) network.update(s);
@@ -1056,7 +1102,7 @@ void ShareEditor::refresh()
 
     if (s.open && s.offerName.isNotEmpty()) offer.show(s.offerName, s.offerSize);
     else if (s.open && s.liveOffered) offer.showLive();
-    else if (! s.open && s.rung) offer.showRing(s.ringFrom);
+    else if (! s.open && s.rung) offer.showRing(s.ringFrom, s.ringByName);
     else offer.setVisible(false);
     const bool pausing = s.open && s.pauseAsked;
     pause.setVisible(pausing);

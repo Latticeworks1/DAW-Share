@@ -38,19 +38,21 @@ public:
 
     bool stopped() const { return stopping; }
 
-    // Call from the job only. A body makes it a POST.
-    Response request(const juce::String& path, const juce::String& body = {})
+    // Call from the job only. A body makes it a POST; a session says who is asking.
+    Response request(const juce::String& path, const juce::String& body = {}, const juce::String& session = {})
     {
         juce::URL url(server() + path);
         const bool post = body.isNotEmpty();
         if (post) url = url.withPOSTData(body);
-        return fetch(url, post, 35000);
+        return fetch(url, post, 35000, session);
     }
 
-    Response fetch(const juce::URL& url, bool post, int timeoutMs)
+    Response fetch(const juce::URL& url, bool post, int timeoutMs, const juce::String& session = {})
     {
         juce::WebInputStream stream(url, post);
-        stream.withExtraHeaders("Content-Type: text/plain").withConnectionTimeout(timeoutMs);
+        juce::String headers("Content-Type: text/plain");
+        if (session.isNotEmpty()) headers << "\r\nAuthorization: Bearer " << session;
+        stream.withExtraHeaders(headers).withConnectionTimeout(timeoutMs);
         Response response;
         run(stream, [&]
         {

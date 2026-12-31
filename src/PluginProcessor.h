@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "Account.h"
 #include "Chat.h"
 #include "LinkAudio.h"
 #include "Playback.h"
@@ -65,9 +66,12 @@ public:
         juce::String myName;
         juce::String asking;                      // whom I am asking; empty when I am not
         bool askingHere = false;
+        bool askingByName = false;                // by username, so whether their window is open is not known
         bool askOver = false;                     // they declined or did not answer; error says which
         bool rung = false;                        // somebody is asking me
         juce::String ringFrom;
+        bool ringByName = false;                  // someone who found me by username, not one of the people above
+        Account::State account;
         bool theyChat = false;                    // their version has the chat; none before 0.5.8 does
         bool chatUnknown = false;                 // connected so recently that they may not have said
         int chatVersion = 0;                      // changes with every change to messages()
@@ -115,6 +119,7 @@ public:
     void hostRoom();
     void joinRoom(const juce::String& typed);       // a pasted long code is accepted as well
     void askToConnect(const juce::String& personId);
+    void askUsername(const juce::String& username); // someone this computer has not connected with
     void answerRing(bool accept);
     void setMyName(const juce::String&);
     void sendFile(const juce::File&);
@@ -127,6 +132,7 @@ public:
     void askToPause();
     void cancelPauseRequest();
     void agreeToPause();             // the request leaves my screen and they are told
+    mutable Account account;         // the username that others can reach me by
     bool say(const juce::String& text); // false if there is nobody to send it to; the text then stays with the caller
     void sayAgain(int number);       // a message that did not arrive
     void readChat();                 // everything received has been seen
@@ -177,6 +183,7 @@ private:
     void lookForRequests();
     void watchBoxes();
     void useSavedPeople() const;
+    void askAndWait(const juce::String& create, const juce::String& name, const juce::String& session);
     std::shared_ptr<Transfer> makeTransfer(const Transfer::Identity&);
     std::shared_ptr<Transfer> link() const;
     void startSupervisor();
@@ -202,8 +209,9 @@ private:
     juce::Component::SafePointer<juce::Component> window; // the latest editor; message thread
     juce::String myNumber;              // of this connection, for the secret; guarded by lock
     People::Person met;                 // guarded by lock; secret holds their number until it is saved
-    struct Request { juce::String box, code, name; } ring; // guarded by lock
-    juce::String askedBox;              // guarded by lock
+    struct Request { juce::String path, code, name; bool byName = false; } ring; // guarded by lock
+    juce::String askedPath;             // where my request is on the server; guarded by lock
+    juce::String metByName;             // the username this session began with, for someone who gave no name; guarded by lock
     std::set<juce::String> hereNow;     // ids, guarded by lock
     std::vector<std::pair<juce::String, juce::String>> outbox; // path and body; guarded by lock
     std::vector<chat::Message> talk;    // oldest first; guarded by lock

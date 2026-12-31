@@ -27,6 +27,12 @@ Then restart your DAW (or rescan plugins) and load **DAW Share**. On Windows you
 
 The code is needed once. If either side quits, disconnects or loses the network, both reconnect from the saved pairing: leave the window open, or press Reconnect later. Each side keeps its own certificate and the other side's description in `pairing.json` in the user application data folder, and only the paired machine can reconnect. A change of public address on both sides requires new codes.
 
+## Find by username
+
+The first session with someone can also start from a username, where the code server offers it. Both people press Find by Username and sign in with Puter once; a browser window opens for it. One then types the other's Puter username and presses Ask to Sesh. The request appears in the other window with Accept and Decline, and waits up to three minutes. Accepting shows both computers each other's IP address, as a code does. From then on you are on each other's start screen and neither of you needs to be signed in.
+
+The password is entered only on Puter's site. The code server receives a Puter token limited to its own sign-in page, reads the username from it and discards it. Your sign-in is kept on your computer in `pairing-account.json`, next to the saved pairing.
+
 ## Go live
 
 Put the plugin last on the master bus and press Go Live. The other person accepts once and then hears your output until you press Stop Live, with no time limit and no file written. The audio is uncompressed 32-bit float stereo at your project's sample rate, about 3.1 Mbit/s at 48 kHz, on a channel that resends lost packets. When both sides run at the same sample rate the samples arrive unaltered; otherwise they are resampled with a windowed sinc. Either side may change its sample rate or audio device while live: the sound returns within two thirds of a second. A 96 kbit/s preview travels alongside, and the listener plays it wherever the uncompressed audio has not arrived in time, so a slow moment lowers the quality and the sound continues. When the connection has no room for the uncompressed audio, a 256 kbit/s Opus stream is sent alone, and uncompressed audio is tried again after one second, then at doubling intervals up to thirty. The listener stays half a second behind, or up to a second if packets arrive less evenly than that, plus two of their DAW's audio blocks; when the delay needs to change, playback crossfades to a nearby point a few hundredths of a second away. The sender's window says "They are hearing your audio" only while the other plugin reports that it is playing it. While you export a project, their audio is left out of the file and nothing is sent, provided your DAW tells plugins that it is exporting. Live audio needs 0.5.2 or later on both sides; if the versions do not match, the window says who has to update. Show Network at the bottom of the window opens a readout, measured each second: whether the audio sent and heard is lossless, upload and download rates, round trip, route, playback delay and the number of dropouts. The line beside it gives your version and build and the version they have.
@@ -59,7 +65,7 @@ Live audio and recording previews are normally heard through the plugin. When th
 
 The code server in `server/` only swaps the two connection descriptions, which include both public IP addresses, and keeps them in memory for up to ten minutes; files and audio never pass through it. A public STUN server reports your public address. If the code server cannot be reached, the host window shows a long code instead, which the other side pastes into the same box and answers with a reply code. The connection is encrypted by DTLS, each file is verified with SHA-256, data beyond the announced size is rejected, and file names from the other side are reduced to a plain name. A direct path is required: IPv6 on both machines is the usual way, and some routers allow it over IPv4. If no path exists the window keeps trying and says so.
 
-A request between two people who know each other passes through the same server in a box named by a hash of a secret that only the two computers have, so the server sees no names. While a DAW Share window is open and not connected, it checks for requests every four seconds.
+A request between two people who know each other passes through the same server in a box named by a hash of a secret that only the two computers have, so the server sees no names. A request to a username does carry both usernames, and is kept in memory for at most three minutes. While a DAW Share window is open and not connected, it checks for requests every four seconds.
 
 ## Build
 
@@ -75,6 +81,8 @@ ctest --test-dir build --output-on-failure
 
 Without the two source-directory options CMake fetches the pinned releases. On macOS OpenSSL is taken from `/opt/homebrew/opt/openssl@3` unless `OPENSSL_ROOT_DIR` is set. Artifacts are in `build/DawShare_artefacts/Debug/`. Plugins are not installed or signed by the build. On Windows the YouTube player needs the `Microsoft.Web.WebView2` NuGet package; `JUCE_WEBVIEW2_PACKAGE_LOCATION` names the folder that holds it.
 
+Usernames need two variables on the code server: `DAW_SHARE_SECRET`, a long random string that signs the sessions, and `DAW_SHARE_ORIGIN`, the server URL built into the plugin. Without them the button stays hidden and everything else works. Changing the secret signs everyone out.
+
 ## Structure
 
 - `src/Transfer.*`: connection setup after libdatachannel's copy-paste example, pasted-code encoding, chunked sending with backpressure, incremental SHA-256, receiving to disk.
@@ -84,6 +92,9 @@ Without the two source-directory options CMake fetches the pinned releases. On m
 - `src/Chat.h`: messages, finding links in them, and looking up what a link leads to.
 - `src/Live.h`: capture, take recording, the Opus preview and the listener's timeline with its measured delay.
 - `src/Playback.h`: playback of incoming audio while the DAW is not calling the plugin.
+- `src/People.h`: the people this computer has connected with, and the boxes in which they leave requests.
+- `src/Account.h`: signing in through the browser, to be found by username.
+- `server/main.py`: codes and requests; `server/friends.py`: the sign-in page and requests between usernames.
 - `src/Updates.h`: the check for a newer release and for a second installed copy.
 - `src/Pairing.h`: the saved identity and descriptions used to reconnect.
 - `tests/transfer_test.cpp`: two peers in one process exchange codes and move a generated file; pass a size in MiB as the first argument.
@@ -95,3 +106,4 @@ Without the two source-directory options CMake fetches the pinned releases. On m
 - File types are not inspected or restricted, so accept only files you expect.
 - A transfer ends if the DAW unloads the plugin instance or the app quits.
 - Measured on one machine over loopback: 200 MiB at about 28 MiB/s and 2 GiB at about 23 MiB/s. Windows and macOS builds are tested in CI. A connection between two real networks has been made; live audio between them is untested.
+- `server/test_friends.py`: the username routes on a server on this computer; with the path of ProcessorTest, also two processors that find each other through it.

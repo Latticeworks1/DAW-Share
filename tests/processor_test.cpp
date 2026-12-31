@@ -147,6 +147,101 @@ static void checkWeb(const juce::String& path)
     CHECK(panel.playing() == nullptr);
 }
 
+// Two people who have never connected reach each other by username. server/test_friends.py starts a server and passes the
+// sessions for ann and Bob. Pictures: DAW_SHARE_SNAPSHOT_USERNAMES=/path/to/name
+static void checkUsernames(const juce::StringArray& sessions, const juce::File& folder)
+{
+    const auto until = [](auto condition, int seconds)
+    {
+        for (int i = 0; i < seconds * 50 && !condition(); ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+        return condition();
+    };
+    const auto press = [](juce::AudioProcessorEditor& editor, const juce::String& name)
+    {
+        for (auto* child : editor.getChildren())
+            if (auto* button = dynamic_cast<juce::Button*>(child); button != nullptr && button->isVisible() && button->getButtonText() == name) { button->onClick(); return true; }
+        return false;
+    };
+    const auto picture = [&](ShareProcessor& who, const char* name, const char* first = nullptr)
+    {
+        const auto path = juce::SystemStats::getEnvironmentVariable("DAW_SHARE_SNAPSHOT_USERNAMES", {});
+        if (path.isEmpty()) return;
+        std::unique_ptr<juce::AudioProcessorEditor> editor(who.createEditor());
+        if (first != nullptr) CHECK(press(*editor, first));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+        juce::File file(path + "-" + name + ".png"); file.deleteFile();
+        juce::FileOutputStream out(file);
+        CHECK(juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f), out));
+    };
+    ShareProcessor ann, bob;
+    ann.pairingFile = folder.getChildFile("ann.json");
+    bob.pairingFile = folder.getChildFile("bob.json");
+    ann.windowShowing = bob.windowShowing = [] { return true; };
+    bob.setMyName("Bobby");
+    CHECK(!ann.snapshot().account.offered);
+    CHECK(until([&] { return ann.snapshot().account.offered && bob.snapshot().account.offered; }, 12));
+    picture(ann, "start");
+    picture(ann, "signed-out", "Find by Username");
+    ann.askUsername("Bob");
+    CHECK(ann.snapshot().error == "Sign in first." && ann.snapshot().phase == ShareProcessor::Phase::idle);
+
+    // The test plays the browser: it takes the sign-in address and comes back to the port named in it.
+    const auto signIn = [&](ShareProcessor& who, const juce::String& name, const juce::String& session)
+    {
+        std::mutex lock;
+        juce::String opened;
+        who.account.openBrowser = [&](const juce::String& url) { std::lock_guard<std::mutex> guard(lock); opened = url; };
+        who.account.signIn();
+        CHECK(waitFor([&] { std::lock_guard<std::mutex> guard(lock); return opened.isNotEmpty(); }, 5));
+        const juce::URL page(opened);
+        const auto value = [&](const char* key) { return page.getParameterValues()[page.getParameterNames().indexOf(key)]; };
+        const auto back = "http://127.0.0.1:" + value("port") + "/?session=" + session + "&username=" + name + "&state=";
+        juce::URL(back + "wrong").readEntireTextStream();
+        CHECK(!who.snapshot().account.signedIn); // only the sign-in that was started is accepted
+        juce::URL(back + value("state")).readEntireTextStream();
+        CHECK(waitFor([&] { return who.snapshot().account.signedIn && !who.snapshot().account.signingIn; }, 5));
+        CHECK(who.snapshot().account.username == name);
+    };
+    signIn(ann, "ann", sessions[0]);
+    signIn(bob, "Bob", sessions[1]);
+    picture(ann, "signed-in", "Find by Username");
+    for (const auto* no : {"", "two words", "../rooms"}) { ann.askUsername(no); CHECK(ann.snapshot().error == "Type their Puter username."); }
+    ann.askUsername("ANN");
+    CHECK(ann.snapshot().error == "That is your own username.");
+
+    ann.askUsername("bob"); // declined
+    if (const bool met = until([&] { return bob.snapshot().rung; }, 12); ! met) { CHECK(met); return; } // the rest depends on it
+    CHECK(bob.snapshot().ringFrom == "ann" && bob.snapshot().ringByName && ann.snapshot().askingByName);
+    picture(ann, "asking");
+    picture(bob, "asked");
+    bob.answerRing(false);
+    CHECK(until([&] { return ann.snapshot().error == "bob cannot right now." && ann.snapshot().phase == ShareProcessor::Phase::idle; }, 12));
+    CHECK(!bob.snapshot().rung);
+
+    ann.askUsername("bob"); // withdrawn
+    if (const bool met = until([&] { return bob.snapshot().rung; }, 12); ! met) { CHECK(met); return; } // the rest depends on it
+    ann.endSession();
+    CHECK(until([&] { return !bob.snapshot().rung; }, 12));
+
+    ann.askUsername(" Bob "); // accepted
+    if (const bool met = until([&] { return bob.snapshot().rung; }, 12); ! met) { CHECK(met); return; } // the rest depends on it
+    bob.answerRing(true);
+    if (const bool met = until([&] { return ann.snapshot().open && bob.snapshot().open; }, 30); ! met) { CHECK(met); return; } // the rest depends on it
+    // They know each other now. ann gave no name, so bob sees the username.
+    CHECK(until([&] { return ann.snapshot().people.size() == 1 && bob.snapshot().people.size() == 1; }, 5));
+    CHECK(ann.snapshot().people[0].name == "Bobby" && bob.snapshot().people[0].name == "ann");
+    ann.endSession();
+    bob.endSession();
+    ann.account.signOut();
+    CHECK(!ann.snapshot().account.signedIn);
+    CHECK(until([&] { return ann.snapshot().people[0].here; }, 12));
+    ann.askToConnect(ann.snapshot().people[0].id); // from now on without an account
+    if (const bool met = until([&] { return bob.snapshot().rung; }, 12); ! met) { CHECK(met); return; } // the rest depends on it
+    CHECK(!bob.snapshot().ringByName);
+    bob.answerRing(true);
+    if (const bool met = until([&] { return ann.snapshot().open && bob.snapshot().open; }, 30); ! met) { CHECK(met); return; } // the rest depends on it
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -158,6 +253,13 @@ int main()
         return failures == 0 ? 0 : 1;
     }
     const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("processor_test_" + juce::Uuid().toString());
+    if (const auto sessions = juce::StringArray::fromTokens(juce::SystemStats::getEnvironmentVariable("DAW_SHARE_TEST_SESSIONS", {}), false); sessions.size() == 2)
+    {
+        checkUsernames(sessions, folder);
+        folder.deleteRecursively();
+        std::cout << (failures == 0 ? "username test passed\n" : "username test FAILED\n");
+        return failures == 0 ? 0 : 1;
+    }
     folder.createDirectory();
     const auto source = folder.getChildFile("bass loop.wav");
     {

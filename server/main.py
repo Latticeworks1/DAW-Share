@@ -1,7 +1,8 @@
 """Code exchange for DAW Share: swaps one offer and one answer under a short room code.
 
 Two people who have connected before can also leave a request for each other, in a box named by a hash of a secret that
-only they know. Everything lives in memory for minutes, so run exactly one instance. Files never pass through here.
+only they know. Two who have not can reach each other by username (friends.py), which needs DAW_SHARE_SECRET (signs the
+sessions) and DAW_SHARE_ORIGIN (the URL the sign-in page is served from). Everything lives in memory for minutes, so run exactly one instance. Files never pass through here.
 """
 import json
 import os
@@ -9,7 +10,11 @@ import re
 import secrets
 import threading
 import time
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import friends
 
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I/L
 ROOM_LENGTH = 6
@@ -72,6 +77,47 @@ class Handler(BaseHTTPRequestHandler):
             return ""
         return self.rfile.read(length).decode("ascii", "replace").strip()
 
+    def signed_in(self, handle, *args):
+        if not friends.configured():
+            return self.reply(503)
+        user = friends.read_session(self.headers.get("Authorization"), time.time())
+        if user is None:
+            return self.reply(401)
+        self.reply(*handle(*args, user))
+
+    def sign_in(self, token):
+        if not friends.configured():
+            return self.reply(503)
+        with changed:
+            now = time.time()
+            prune(now)
+            if not allowed(self.client(), now):
+                return self.reply(429)
+        if not token:
+            return self.reply(400)
+        try:
+            user = friends.identify(token)
+        except urllib.error.HTTPError as error:
+            return self.reply(401 if error.code in (401, 403) else 502)
+        except urllib.error.URLError:
+            return self.reply(502)
+        if user is None:
+            return self.reply(403)
+        self.reply(200, {"session": friends.make_session(*user, time.time()), "username": user[1]})
+
+    def sign_in_page(self, query):
+        if not friends.configured():
+            return self.reply(503)
+        page = friends.signin_page(query)
+        if page is None:
+            return self.reply(400)
+        body = page.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def check(self, body, now):
         """Which of my boxes hold a request, and which of the people I know have their window open."""
         try:
@@ -108,6 +154,10 @@ class Handler(BaseHTTPRequestHandler):
         now = time.time()
         body = self.body()
         value = body if body.startswith("DS1.") else None
+        if parts == ["session"]:
+            return self.sign_in(body)
+        if parts[0] in ("call", "calls"):
+            return self.signed_in(friends.post, parts, body)
         with changed:
             prune(now)
             if parts == ["rings", "check"]:
@@ -136,8 +186,13 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404)
 
     def do_GET(self):
-        parts = self.path.strip("/").split("/")
+        url = urlsplit(self.path)
+        parts = url.path.strip("/").split("/")
         now = time.time()
+        if parts[0] in ("inbox", "calls"):
+            return self.signed_in(friends.get, parts)
+        if parts == ["signin"]:
+            return self.sign_in_page(parse_qs(url.query))
         with changed:
             prune(now)
             if len(parts) == 3 and parts[0] == "rooms" and parts[2] == "answer":

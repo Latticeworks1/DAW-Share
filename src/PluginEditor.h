@@ -70,7 +70,7 @@ private:
         OfferPanel();
         void show(const juce::String& fileName, uint64_t size);
         void showLive();
-        void showRing(const juce::String& from);
+        void showRing(const juce::String& from, bool byName);
         enum class About { file, live, ring } about = About::file;
         void paint(juce::Graphics&) override;
         void paintBehind(juce::Graphics& g) override;
@@ -102,10 +102,12 @@ private:
     Look look; // before the controls that use it
     ShareProcessor& share;
     bool joining = false; // Join was pressed and no code has been entered yet
+    bool finding = false; // Find by Username was pressed and nobody has been asked yet
     juce::Label headline, detail, roomCode, transferText, receivedHeading, notice, version;
     glass::Button startButton {"Start a Session"}, joinButton {"Join with a Code"}, reconnectButton {"Reconnect"};
     glass::Button endButton; // Back, Cancel, Stop or Disconnect, according to what there is to leave
-    juce::TextEditor roomEntry, ownCode;
+    juce::TextEditor roomEntry, ownCode, usernameEntry;
+    glass::Button findButton {"Find by Username"}, signInButton, askButton {"Ask to Sesh"}, signOutButton {"Sign Out"};
     glass::Button connectButton {"Connect"}, copyButton {"Copy Code"}, pasteButton;
     glass::Button sendButton {juce::String::fromUTF8("Send File\xe2\x80\xa6")}, liveButton {"Go Live"}, recordButton {"Record"}, listenButton {"Stop Listening"}, pauseButton;
     const bool shortCodes = Rendezvous::server().isNotEmpty();

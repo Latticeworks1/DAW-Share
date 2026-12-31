@@ -295,8 +295,8 @@ void ShareProcessor::endSession()
         std::lock_guard<std::mutex> guard(lock);
         old = std::move(transfer);
         ++generation;
-        if (askedBox.isNotEmpty()) outbox.emplace_back("/rings/" + askedBox + "/cancel", "CANCEL");
-        askedBox = {};
+        if (askedPath.isNotEmpty()) outbox.emplace_back(askedPath + "/cancel", "CANCEL");
+        askedPath = metByName = {};
         failUndelivered();
         cards.clear();
         const auto before = state;
@@ -711,6 +711,7 @@ void ShareProcessor::supervise()
                 std::lock_guard<std::mutex> guard(lock);
                 std::swap(person, met);
                 if (person.id.isNotEmpty()) person.secret = People::secretFrom(myNumber, person.secret);
+                if (person.name.isEmpty()) person.name = metByName;
             }
             if (person.id.isNotEmpty()) people.add(person);
             std::vector<std::string> toSend;
@@ -1051,7 +1052,11 @@ void ShareProcessor::joinRoom(const juce::String& typed)
     });
 }
 
-void ShareProcessor::useSavedPeople() const { people.use(pairingFile.getSiblingFile(pairingFile.getFileNameWithoutExtension() + "-people.json")); }
+void ShareProcessor::useSavedPeople() const
+{
+    people.use(pairingFile.getSiblingFile(pairingFile.getFileNameWithoutExtension() + "-people.json"));
+    account.use(pairingFile.getSiblingFile(pairingFile.getFileNameWithoutExtension() + "-account.json"));
+}
 
 void ShareProcessor::setMyName(const juce::String& name) { useSavedPeople(); people.setMyName(name); }
 
@@ -1063,36 +1068,74 @@ void ShareProcessor::askToConnect(const juce::String& personId)
     for (const auto& p : people.list()) if (p.id == personId) person = p;
     if (person.id.isEmpty()) return;
     startHost();
-    const auto box = People::box(person, person.id);
     {
         std::lock_guard<std::mutex> guard(lock);
         state.viaRoom = true;
         state.asking = person.name.isEmpty() ? juce::String("them") : person.name;
-        askedBox = box;
     }
-    rendezvous.start([this, box, name = person.name.isEmpty() ? juce::String("They") : person.name]
+    askAndWait("/rings/" + People::box(person, person.id), person.name.isEmpty() ? juce::String("They") : person.name, {});
+}
+
+void ShareProcessor::askUsername(const juce::String& username)
+{
+    useSavedPeople();
+    const auto name = username.trim();
+    const auto token = account.token();
+    const bool valid = name.isNotEmpty() && name.length() <= People::longestName
+                       && name.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+    const auto problem = ! valid ? "Type their Puter username."
+                       : token.isEmpty() ? "Sign in first."
+                       : name.equalsIgnoreCase(account.snapshot().username) ? "That is your own username." : "";
+    if (*problem != 0)
+    {
+        endSession();
+        std::lock_guard<std::mutex> guard(lock);
+        state.error = problem;
+        return;
+    }
+    startHost();
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        state.viaRoom = state.askingByName = true;
+        state.asking = metByName = name;
+    }
+    askAndWait("/call/" + name, name, token);
+}
+
+// Leaves the request and waits for the answer. A box is its own address; a request to a username is given one.
+void ShareProcessor::askAndWait(const juce::String& create, const juce::String& name, const juce::String& session)
+{
+    rendezvous.start([this, create, name, session]
     {
         const auto over = [&](const juce::String& message)
         {
             if (rendezvous.stopped()) return;
             std::lock_guard<std::mutex> guard(lock);
-            askedBox = {};
+            askedPath = {};
             state.askOver = true;
             state.error = message;
         };
         const auto offer = waitForCode();
         if (offer.isEmpty()) return;
-        const auto left = rendezvous.request("/rings/" + box, offer);
-        if (left.status != 201) return over("The code server did not take the request. Use a code instead.");
+        const auto expired = [&] { account.expired(); over("Your sign-in expired. Sign in again."); };
+        // Set before it is sent, so that a request that is withdrawn at once is still cancelled.
+        if (session.isEmpty()) { std::lock_guard<std::mutex> guard(lock); askedPath = create; }
+        const auto left = rendezvous.request(create, offer, session);
+        if (left.status == 401) return expired();
+        const auto id = juce::JSON::parse(left.body)["id"].toString();
+        if (left.status != 201 || (session.isNotEmpty() && id.isEmpty())) return over("The code server did not take the request. Use a code instead.");
+        const auto path = session.isEmpty() ? create : "/calls/" + id;
+        { std::lock_guard<std::mutex> guard(lock); askedPath = path; }
         const auto note = [&](const juce::String& body) { std::lock_guard<std::mutex> guard(lock); state.askingHere = (bool) juce::JSON::parse(body)["here"]; };
         note(left.body);
         for (int failures = 0; !rendezvous.stopped();)
         {
-            const auto reply = rendezvous.request("/rings/" + box + "/answer");
+            const auto reply = rendezvous.request(path + "/answer", {}, session);
             const auto answer = juce::JSON::parse(reply.body)["code"].toString();
             if (reply.status == 200 && answer.isEmpty()) { failures = 0; note(reply.body); continue; }
             if (reply.status == 200 && answer == "NO") return over(name + " cannot right now.");
-            if (reply.status == 200) { { std::lock_guard<std::mutex> guard(lock); askedBox = {}; } return applyReply(answer); }
+            if (reply.status == 200) { { std::lock_guard<std::mutex> guard(lock); askedPath = {}; } return applyReply(answer); }
+            if (reply.status == 401) return expired();
             if (reply.status == 404) return over(name + " did not answer.");
             if (++failures >= 3) return over("Lost the code server. Use a code instead.");
             juce::Thread::sleep(1000);
@@ -1107,18 +1150,22 @@ void ShareProcessor::answerRing(bool accept)
         std::lock_guard<std::mutex> guard(lock);
         std::swap(from, ring);
         ++boxesSeen;
-        if (from.box.isEmpty()) return;
-        if (!accept) { outbox.emplace_back("/rings/" + from.box + "/answer", "NO"); return; }
+        if (from.path.isEmpty()) return;
+        if (!accept) { outbox.emplace_back(from.path + "/answer", "NO"); return; }
     }
     endSession();
-    { std::lock_guard<std::mutex> guard(lock); state.viaRoom = state.lookingUp = true; }
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        state.viaRoom = state.lookingUp = true;
+        if (from.byName) metByName = from.name;
+    }
     rendezvous.start([this, from]
     {
         { std::lock_guard<std::mutex> guard(lock); state.lookingUp = false; }
         join(from.code);
         const auto answer = waitForCode();
         if (answer.isEmpty()) return;
-        const auto status = rendezvous.request("/rings/" + from.box + "/answer", answer).status;
+        const auto status = rendezvous.request(from.path + "/answer", answer, from.byName ? account.token() : juce::String()).status;
         if (status == 204 || rendezvous.stopped()) return;
         std::lock_guard<std::mutex> guard(lock);
         state.askOver = true;
@@ -1135,7 +1182,7 @@ void ShareProcessor::lookForRequests()
         std::lock_guard<std::mutex> guard(lock);
         if (state.askOver) over = state.error;
         waiting = state.phase == Phase::idle || state.asking.isNotEmpty();
-        if (!waiting && ring.box.isNotEmpty()) { ring = {}; ++boxesSeen; }
+        if (!waiting && ring.path.isNotEmpty()) { ring = {}; ++boxesSeen; }
     }
     if (over.isNotEmpty())
     {
@@ -1152,7 +1199,8 @@ void ShareProcessor::lookForRequests()
 
 void ShareProcessor::watchBoxes()
 {
-    constexpr int everyMs = 4000;
+    constexpr int everyMs = 4000, lookForUsernamesMs = 10 * 60 * 1000;
+    juce::int64 nextLook = 0;
     for (juce::int64 next = 0; !boxes.stopped(); juce::Thread::sleep(100))
     {
         std::vector<std::pair<juce::String, juce::String>> sending;
@@ -1162,7 +1210,7 @@ void ShareProcessor::watchBoxes()
             sending.swap(outbox);
             seen = boxesSeen;
         }
-        for (const auto& [path, body] : sending) boxes.request(path, body);
+        for (const auto& [path, body] : sending) boxes.request(path, body, path.startsWith("/calls/") ? account.token() : juce::String());
         if (!boxesWanted)
         {
             std::lock_guard<std::mutex> guard(lock);
@@ -1174,8 +1222,32 @@ void ShareProcessor::watchBoxes()
         if (now() < next) continue;
         next = now() + everyMs;
         people.refresh();
+        account.refresh();
+        // Someone who found me by username. Without a session the answer only says whether the server has usernames, and
+        // a server without them counts the question against the few requests a minute that it allows, so it is asked rarely.
+        const auto session = account.token();
+        Rendezvous::Response inbox;
+        if (now() >= nextLook || (session.isNotEmpty() && account.snapshot().offered))
+        {
+            inbox = boxes.request("/inbox", {}, session);
+            account.noteServer(inbox.status);
+            if (inbox.status != 0) nextLook = now() + lookForUsernamesMs;
+        }
+        Request call;
+        const auto arrived = juce::JSON::parse(inbox.body); // kept, because the array belongs to it
+        if (const auto* calls = arrived["calls"].getArray(); inbox.status == 200 && calls != nullptr && ! calls->isEmpty())
+        {
+            const auto& first = calls->getReference(0);
+            call = {"/calls/" + first["id"].toString(), first["code"].toString(), People::cleanName(first["from"].toString()), true};
+        }
         const auto known = people.list();
-        if (known.empty()) continue;
+        if (known.empty())
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (seen != boxesSeen) next = 0; // answered meanwhile
+            else ring = call;
+            continue;
+        }
         juce::Array<juce::var> mine, theirs;
         for (const auto& p : known) { mine.add(People::box(p, people.myId())); theirs.add(People::box(p, p.id)); }
         auto* question = new juce::DynamicObject();
@@ -1185,7 +1257,7 @@ void ShareProcessor::watchBoxes()
         const auto json = juce::JSON::parse(reply.body);
         std::lock_guard<std::mutex> guard(lock);
         if (seen != boxesSeen) { next = 0; continue; } // answered meanwhile
-        ring = {};
+        ring = call;
         hereNow.clear();
         if (reply.status != 200) continue;
         for (size_t i = 0; i < known.size(); ++i)
@@ -1193,7 +1265,7 @@ void ShareProcessor::watchBoxes()
             if (const auto* open = json["here"].getArray(); open != nullptr && open->contains(theirs[(int) i])) hereNow.insert(known[i].id);
             if (const auto* rings = json["rings"].getArray())
                 for (const auto& r : *rings)
-                    if (ring.box.isEmpty() && r["box"] == mine[(int) i]) ring = {r["box"].toString(), r["code"].toString(), known[i].name};
+                    if (ring.path.isEmpty() && r["box"] == mine[(int) i]) ring = {"/rings/" + r["box"].toString(), r["code"].toString(), known[i].name};
         }
     }
 }
@@ -1221,8 +1293,10 @@ ShareProcessor::SessionState ShareProcessor::snapshot() const
     std::lock_guard<std::mutex> guard(lock);
     auto copy = state;
     copy.myName = people.myName();
-    copy.rung = ring.box.isNotEmpty();
+    copy.rung = ring.path.isNotEmpty();
     copy.ringFrom = ring.name;
+    copy.ringByName = ring.byName;
+    copy.account = account.snapshot();
     for (const auto& p : people.list()) copy.people.add({p.id, p.name, hereNow.count(p.id) > 0});
     copy.open = state.phase == Phase::connected && transfer && transfer->isOpen();
     copy.takesWaiting = takes.size();

@@ -22,7 +22,7 @@ The stage begins with a small experiment that decides the design: a plugin insid
 
 ## 3. Friends
 
-Friends replaces the spoken code with a Puter username for people who connect repeatedly. The server receives only a token limited to its sign-in page, and the friend list stays on each computer. It needs a real Puter sign-in test, two settings on the code server and a release.
+People who have connected once ask each other for a session from the start screen, with no account. A Puter username replaces the spoken code for the first session. The code server receives only a token limited to its sign-in page. What remains is a test with a real Puter sign-in and two settings on the code server; the button stays hidden until they are set.
 
 ## Later
 
